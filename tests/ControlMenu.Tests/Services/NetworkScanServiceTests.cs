@@ -165,6 +165,23 @@ public class NetworkScanServiceTests
     }
 
     [Fact]
+    public async Task StartScan_GivesUpOnAServerThatNoLongerAnswers()
+    {
+        await using var fakeServer = new FakeWsScanServer();
+        await ConfigureWsScrcpyForAsync(fakeServer.Url);
+        var svc = CreateService();
+
+        await svc.StartScanAsync(new[] { new ParsedSubnet("10.0.0.0/29", "10.0.0.0/29", 6) });
+
+        // With both values set .NET sends pings and ends the connection when no answer comes; with the
+        // default, an endless timeout, it never looks whether the other side is still there.
+        var options = svc.TestOnlySocket!.Options;
+        // timing: allow -- compares a setting, nothing waits here
+        Assert.Equal(TimeSpan.FromSeconds(15), options.KeepAliveTimeout);
+        Assert.True(options.KeepAliveInterval > TimeSpan.Zero);
+    }
+
+    [Fact]
     public async Task MalformedHit_DoesNotKillReceiveLoop()
     {
         // Regression for issue #9: a scan.hit missing required fields used to

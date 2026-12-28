@@ -2,7 +2,7 @@
 @using ControlMenu.Modules.Imaging.Services
 @using ControlMenu.Modules.Imaging.Services.Options
 @inject IImageService Svc
-@inject IWebHostEnvironment Env
+@inject ControlMenu.Common.Paths.IDataPathResolver Paths
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -31,7 +31,7 @@
             <input type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
-            <div class="form-hint">File System Access API not available in this browser. Type the full path instead.</div>
+            <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
@@ -138,10 +138,14 @@
                         Saved to: <code>@_savedPath</code>
                     </div>
                 }
+                @if (_webCopy.IsMissing)
+                {
+                    <div>@WebCopy.SavedButMissing</div>
+                }
             </div>
-            @if (_downloadUrl is not null)
+            @if (_webCopy.Url is not null)
             {
-                <a href="@_downloadUrl" download="@_outFileName" class="btn-pill btn-pill-success">
+                <a href="@_webCopy.Url" download="@_outFileName" class="btn-pill btn-pill-success">
                     <i class="bi bi-download"></i> Download Copy
                 </a>
             }
@@ -161,7 +165,8 @@
     private string? _error;
     private string? _resultMessage;
     private string? _savedPath;
-    private string? _downloadUrl;
+    // The "Download Copy" the page offers. Goes with the page.
+    private readonly WebCopy _webCopy = new();
     private string? _outFileName;
     private ImageInfo? _sourceInfo;
 
@@ -187,7 +192,7 @@
     private async Task PickFile()
     {
         _resultMessage = null;
-        _downloadUrl = null;
+        _webCopy.Clear();
         _savedPath = null;
         _error = null;
         _sourceInfo = null;
@@ -211,7 +216,7 @@
     private async Task OnSourcePathChanged()
     {
         _resultMessage = null;
-        _downloadUrl = null;
+        _webCopy.Clear();
         _savedPath = null;
         _error = null;
         _sourceInfo = null;
@@ -279,7 +284,7 @@
         _resizing = true;
         _resultMessage = null;
         _savedPath = null;
-        _downloadUrl = null;
+        _webCopy.Clear();
         _error = null;
 
         try
@@ -293,16 +298,18 @@
 
             var options = BuildOptions();
 
-            if (_fileBytes is not null)
+            if (_fileBytes is { } bytes)
             {
                 // File System Access API mode — resize in memory, save via browser.
                 // Output preserves the input format (the service does this); derive the
                 // extension from the source filename.
-                var baseName = Path.GetFileNameWithoutExtension(_fileName ?? "image");
-                var ext = NormalizeExt(Path.GetExtension(_fileName) , _sourceInfo?.Format);
+                var name = _fileName ?? "image";
+                var format = await FormatOfAsync(bytes);
+                var baseName = Path.GetFileNameWithoutExtension(name);
+                var ext = NormalizeExt(Path.GetExtension(name), format);
                 _outFileName = $"{baseName}-resized{ext}";
 
-                var outBytes = await Svc.ResizeAsync(_fileBytes, options);
+                var outBytes = await Svc.ResizeAsync(bytes, options);
                 var base64 = System.Convert.ToBase64String(outBytes);
                 var savedName = await JS.InvokeAsync<string?>("filePickerSaveAs", _outFileName, base64);
 
@@ -310,7 +317,7 @@
                 {
                     _resultMessage = "Image resized successfully.";
                     _savedPath = savedName;
-                    PublishWebCopy(outBytes, ext.TrimStart('.'));
+                    _webCopy.Publish(Paths, outBytes, WebCopyExt(format));
                 }
                 else
                 {
@@ -327,18 +334,19 @@
                     return;
                 }
 
+                var sourceBytes = await File.ReadAllBytesAsync(source);
+                var format = await FormatOfAsync(sourceBytes);
                 var sourceDir = Path.GetDirectoryName(source)!;
                 var baseName = Path.GetFileNameWithoutExtension(source);
-                var ext = NormalizeExt(Path.GetExtension(source), _sourceInfo?.Format);
+                var ext = NormalizeExt(Path.GetExtension(source), format);
                 _outFileName = $"{baseName}-resized{ext}";
                 var targetPath = Path.Combine(sourceDir, _outFileName);
 
-                var sourceBytes = await File.ReadAllBytesAsync(source);
                 var outBytes = await Svc.ResizeAsync(sourceBytes, options);
-                await File.WriteAllBytesAsync(targetPath, outBytes);
+                _savedPath = await OutputFile.WriteNewAsync(targetPath, outBytes);
+                _outFileName = Path.GetFileName(_savedPath);
                 _resultMessage = "Image resized successfully.";
-                _savedPath = targetPath;
-                PublishWebCopy(outBytes, ext.TrimStart('.'));
+                _webCopy.Publish(Paths, outBytes, WebCopyExt(format));
             }
         }
         catch (Exception ex)
@@ -350,6 +358,12 @@
             _resizing = false;
         }
     }
+
+    /// <summary>
+    /// From the bytes that are resized, not from <see cref="_sourceInfo"/>: that is read when a
+    /// picture is chosen, and may not be there yet, or be another picture's.
+    /// </summary>
+    private async Task<string?> FormatOfAsync(byte[] bytes) => (await Svc.GetInfoAsync(bytes))?.Format;
 
     /// <summary>
     /// Returns a dotted extension for the output filename. Prefers the source file's own
@@ -365,49 +379,13 @@
         return ".png";
     }
 
-    // Tracks the current /temp web-copy so a re-convert replaces it (no accumulation) and Dispose
-    // removes it on navigate-away, instead of relying solely on the 5-minute fallback timer.
-    private string? _webCopyPath;
+    /// <summary>
+    /// The extension of the web copy follows what the picture is, not what somebody named it. Anything
+    /// not known is served as a PNG, never as something else.
+    /// </summary>
+    private static string WebCopyExt(string? detectedFormat) => WebCopy.ExtensionOf(detectedFormat) ?? "png";
 
-    private void PublishWebCopy(byte[] bytes, string ext)
-    {
-        var safeExt = string.IsNullOrWhiteSpace(ext) ? "png" : ext;
-        var tempDir = Path.Combine(Env.WebRootPath, "temp");
-        Directory.CreateDirectory(tempDir);
-        DeleteWebCopy();
-        var webCopy = Path.Combine(tempDir, $"{Guid.NewGuid():N}.{safeExt}");
-        File.WriteAllBytes(webCopy, bytes);
-        _webCopyPath = webCopy;
-        _downloadUrl = $"/temp/{Path.GetFileName(webCopy)}";
-
-        // Backstop sweep for a copy the page never got to delete itself. Tied to the component
-        // lifetime so navigating away cancels it, rather than leaving one live 5-minute timer per
-        // conversion holding onto the path; Dispose deletes the current copy eagerly regardless.
-        _ = Task.Delay(TimeSpan.FromMinutes(5), _lifetime.Token).ContinueWith(_ =>
-        {
-            try { if (File.Exists(webCopy)) File.Delete(webCopy); } catch { }
-        }, TaskContinuationOptions.OnlyOnRanToCompletion);
-    }
-
-    private void DeleteWebCopy()
-    {
-        if (_webCopyPath is not null)
-        {
-            try { if (File.Exists(_webCopyPath)) File.Delete(_webCopyPath); } catch { }
-            _webCopyPath = null;
-            _downloadUrl = null;
-        }
-    }
-
-    // Cancelled on Dispose; bounds the backstop sweep timers to the component's lifetime.
-    private readonly CancellationTokenSource _lifetime = new();
-
-    public void Dispose()
-    {
-        DeleteWebCopy();
-        _lifetime.Cancel();
-        _lifetime.Dispose();
-    }
+    public void Dispose() => _webCopy.Dispose();
 
     private record FilePickerResult(string Name, string BytesBase64);
 }

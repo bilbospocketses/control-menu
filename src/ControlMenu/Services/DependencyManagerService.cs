@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using ControlMenu.Common.Files;
 using ControlMenu.Data;
 using ControlMenu.Data.Entities;
 using ControlMenu.Data.Enums;
@@ -94,7 +95,9 @@ public class DependencyManagerService : IDependencyManagerService
             // Update static fields from code
             entity.SourceType = dep.SourceType;
             entity.ProjectHomeUrl = dep.ProjectHomeUrl;
-            entity.DownloadUrl = entity.DownloadUrl ?? dep.DownloadUrl;
+            // With a version check the row has the address of the version it found. Without one the
+            // address is fixed, and the row may still have a redirect that an older app put there.
+            entity.DownloadUrl = dep.VersionCheckUrl is null ? dep.DownloadUrl : entity.DownloadUrl ?? dep.DownloadUrl;
 
             // Refresh installed version — local install path only (no PATH fallback)
             entity.InstalledVersion = await GetInstalledVersionAsync(dep, module.Id);
@@ -171,6 +174,11 @@ public class DependencyManagerService : IDependencyManagerService
 
         try
         {
+            // Said here and not only in the log: the tool would look as if it were not installed.
+            if (await GetInstallPathAsync(entity.Name, entity.ModuleId) is { } toolDir
+                && _resolver.Refusal(entity.Name, toolDir) is { } refusal)
+                throw refusal;
+
             // Refresh installed version — local install path only (no PATH fallback)
             entity.InstalledVersion = await GetInstalledVersionAsync(moduleDep, entity.ModuleId);
 
@@ -276,19 +284,22 @@ public class DependencyManagerService : IDependencyManagerService
         using var db = await _dbFactory.CreateDbContextAsync();
         var entity = await db.Dependencies.FindAsync(dependencyId);
         if (entity is null)
-            return new UpdateResult(false, null, "Dependency not found", null);
+            return new UpdateResult(false, null, "Dependency not found", null, UpdateOutcome.Failed);
 
         var moduleDep = FindModuleDependency(entity.ModuleId, entity.Name);
         if (moduleDep?.InstallPath is null)
-            return new UpdateResult(false, null, "No install path configured", null);
+            return new UpdateResult(false, null, "No install path configured", null, UpdateOutcome.Failed);
 
         // Use user-configured path if set, otherwise module default
         var installPath = await GetInstallPathAsync(entity.Name, entity.ModuleId) ?? moduleDep.InstallPath;
 
-        StaleUrlAction? urlAction = null;
+        // The new files would lie beside the foreign one, and the tool would not be started all the same.
+        if (_resolver.Refusal(entity.Name, installPath) is { } refusal)
+            return new UpdateResult(false, null, refusal.Message, null, UpdateOutcome.Failed);
+
         var needsAdbKill = entity.Name == "adb";
         var needsGo2RtcStop = entity.Name == "go2rtc";
-        var stoppedGo2Rtc = false;
+        var startGo2Rtc = false;
         var tempDir = Path.Combine(Path.GetTempPath(), "ControlMenu", Guid.NewGuid().ToString());
         Directory.CreateDirectory(tempDir);
 
@@ -296,37 +307,13 @@ public class DependencyManagerService : IDependencyManagerService
         {
             // 1. Download
             var client = _httpFactory.CreateClient("dependency-updates");
-            var response = await client.GetAsync(asset.DownloadUrl,
+            using var response = await client.GetAsync(asset.DownloadUrl,
                 HttpCompletionOption.ResponseHeadersRead);
 
-            // Check if we were redirected (HttpClient follows redirects automatically)
+            // Transport: the FINAL host (HttpClient follows redirects) against the allowlist, before
+            // anything of the answer is read. The final address is not kept: a mirror may be gone
+            // tomorrow, the address we asked is the one that leads to the next.
             var finalUri = response.RequestMessage?.RequestUri ?? new Uri(asset.DownloadUrl);
-            if (finalUri.ToString() != asset.DownloadUrl)
-            {
-                // Only persist the redirected URL when the final host is allowlisted (or unconstrained).
-                if (moduleDep.AllowedHosts.Length == 0 || TransportGuard.IsAllowedFinalUri(finalUri, moduleDep.AllowedHosts))
-                {
-                    entity.DownloadUrl = finalUri.ToString();
-                    urlAction = StaleUrlAction.Redirected;
-                }
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                entity.Status = DependencyStatus.UrlInvalid;
-                await db.SaveChangesAsync();
-                return new UpdateResult(false, null,
-                    $"Download failed: HTTP {(int)response.StatusCode}", StaleUrlAction.Invalid);
-            }
-
-            // Download to temp
-            var tempFile = Path.Combine(tempDir, asset.FileName);
-            await using (var fs = File.Create(tempFile))
-            {
-                await response.Content.CopyToAsync(fs);
-            }
-
-            // 2a. Transport: validate the FINAL host (after any redirect) against the allowlist.
             if (moduleDep.AllowedHosts.Length > 0 && !TransportGuard.IsAllowedFinalUri(finalUri, moduleDep.AllowedHosts))
             {
                 return new UpdateResult(false, null,
@@ -334,43 +321,70 @@ public class DependencyManagerService : IDependencyManagerService
                     UpdateOutcome.Failed);
             }
 
-            // 2b. Integrity: verify BEFORE extract/run.
+            if (!response.IsSuccessStatusCode)
+            {
+                entity.Status = DependencyStatus.UrlInvalid;
+                await db.SaveChangesAsync();
+                return new UpdateResult(false, null,
+                    $"Download failed: HTTP {(int)response.StatusCode}", StaleUrlAction.Invalid,
+                    UpdateOutcome.Failed);
+            }
+
+            // Download to temp
+            var tempFile = Path.Combine(tempDir, Path.GetFileName(asset.FileName));
+            await using (var fs = File.Create(tempFile))
+            {
+                await response.Content.CopyToAsync(fs);
+            }
+
+            // 2b. Integrity: the hash of the download, before it is unpacked. If there is none to
+            // compare with, the signatures decide (2d), for a tool that has them.
             var targetVersion = ResolveTargetVersion(entity, asset);
             var verification = await _verifier.VerifyAsync(tempFile, moduleDep, targetVersion, default);
-            if (verification.Tier != VerificationTier.Unverified && !verification.Verified)
-            {
-                return new UpdateResult(false, null,
-                    $"Integrity check failed: {verification.Detail}", urlAction, UpdateOutcome.Failed);
-            }
-            if (verification.Tier == VerificationTier.Unverified && !allowUnverified)
-            {
-                return new UpdateResult(false, null,
-                    "Update could not be cryptographically verified", urlAction,
-                    UpdateOutcome.NeedsUnverifiedConfirmation,
-                    ConfirmTool: entity.Name, ConfirmVersion: targetVersion, ConfirmHost: finalUri.Host);
-            }
+            var signaturesDecide = verification.Tier == VerificationTier.Unverified && moduleDep.ExpectedSigner is not null;
+            if (!signaturesDecide && Refusal(verification) is { } refused) return refused;
 
             // 2c. Extract
             var extractDir = Path.Combine(tempDir, "extracted");
             _extractor.Extract(tempFile, extractDir);
 
             // 3. Verify — find the executable in extracted dir and run version command
-            var newExe = FindExecutable(extractDir, moduleDep.ExecutableName);
+            var newExe = FindExecutable(extractDir, moduleDep);
             if (newExe is null)
                 return new UpdateResult(false, null,
-                    $"Could not find {moduleDep.ExecutableName} in extracted archive", urlAction);
+                    $"Could not find {moduleDep.ExecutableName} in extracted archive", null,
+                    UpdateOutcome.Failed);
+            var newFilesDir = Path.GetDirectoryName(newExe)!;
+
+            // 2d. Before the new program runs: every program and DLL beside it and in the folders below,
+            // because it can load them at its first start.
+            if (signaturesDecide)
+            {
+                var programs = Directory.GetFiles(newFilesDir, "*", SearchOption.AllDirectories)
+                    .Where(f => f == newExe || Path.GetExtension(f).ToLowerInvariant() is ".exe" or ".dll")
+                    .ToList();
+                if (Refusal(_verifier.VerifySignatures(programs, moduleDep)) is { } wronglySigned) return wronglySigned;
+            }
+
+            // Our files go over those of the download before the new program runs at all, and are
+            // copied into the tool's folder with the others.
+            OwnToolFiles.Put(moduleDep, newFilesDir);
 
             var versionParts = moduleDep.VersionCommand.Split(' ', 2);
             var verifyArgs = versionParts.Length > 1 ? versionParts[1] : null;
-            var verifyResult = await _executor.ExecuteAsync(newExe, verifyArgs);
+            var verifyResult = await _executor.ExecuteWithLimitAsync(newExe, verifyArgs);
             if (verifyResult.ExitCode != 0)
                 return new UpdateResult(false, null,
-                    $"New binary verification failed: {verifyResult.StandardError}", urlAction,
+                    $"New binary verification failed: {verifyResult.StandardError}", null,
                     UpdateOutcome.Failed);
 
-            var newVersion = ExtractVersion(verifyResult.StandardOutput, moduleDep.VersionPattern);
+            var newVersion = ReadVersion(verifyResult, moduleDep.VersionPattern);
+            if (newVersion is null)
+                return new UpdateResult(false, null,
+                    $"The new {moduleDep.Name} does not tell its version, so it was not installed", null,
+                    UpdateOutcome.Failed);
 
-            // 4. Swap — stop processes that lock the binary, backup old, move in new
+            // 4. Swap — stop processes that lock the binary, then exchange the files
             if (needsAdbKill)
             {
                 _logger.LogInformation("Stopping ADB server before updating adb");
@@ -389,30 +403,15 @@ public class DependencyManagerService : IDependencyManagerService
             {
                 _logger.LogInformation("Stopping go2rtc before updating");
                 await _go2Rtc.StopAsync();
-                stoppedGo2Rtc = true;
+                startGo2Rtc = true;
                 await Task.Delay(500);
             }
 
             Directory.CreateDirectory(installPath);
 
-            // Backup old files if upgrading
-            foreach (var file in GetManagedFiles(moduleDep))
-            {
-                var fullPath = Path.Combine(installPath, file);
-                if (File.Exists(fullPath))
-                    File.Move(fullPath, fullPath + ".bak", overwrite: true);
-            }
-
-            // Copy new files — find the subdirectory in extracted (e.g., platform-tools/)
-            var sourceDir = FindInstallSource(extractDir, moduleDep.ExecutableName);
-            if (sourceDir is not null)
-            {
-                foreach (var file in Directory.GetFiles(sourceDir))
-                {
-                    File.Copy(file, Path.Combine(installPath, Path.GetFileName(file)),
-                        overwrite: true);
-                }
-            }
+            // All files that lie beside the program (e.g., in platform-tools/), or none of them
+            ToolFileExchange.Replace(installPath, FilesToInstall(newExe));
+            if (OwnToolFiles.IsAppFolder(moduleDep, installPath)) DeleteCopyOfOldVersions(Path.Combine(installPath, Path.GetFileName(newExe)));
 
             // 5. Update DB
             entity.InstalledVersion = newVersion;
@@ -421,18 +420,35 @@ public class DependencyManagerService : IDependencyManagerService
             entity.LastChecked = DateTime.UtcNow;
             await db.SaveChangesAsync();
 
-            return new UpdateResult(true, newVersion, null, urlAction);
+            // Also when it did not run before: a version that is too old is not started.
+            startGo2Rtc = needsGo2RtcStop;
+            return new UpdateResult(true, newVersion, null, null);
+
+            // A failed check ends the update, also with "Install anyway"; no check at all asks for it.
+            UpdateResult? Refusal(VerificationResult check)
+            {
+                if (check.Verified) return null;
+                if (check.Tier != VerificationTier.Unverified)
+                    return new UpdateResult(false, null,
+                        $"Integrity check failed: {check.Detail}", null, UpdateOutcome.Failed);
+                return allowUnverified ? null : new UpdateResult(false, null,
+                    "Update could not be cryptographically verified", null,
+                    UpdateOutcome.NeedsUnverifiedConfirmation,
+                    ConfirmTool: entity.Name, ConfirmVersion: targetVersion, ConfirmHost: finalUri.Host,
+                    ConfirmMissingSigner: moduleDep.ExpectedSigner,
+                    ConfirmChecksumPublished: moduleDep.Checksum is not null);
+            }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to install update for {Name}", entity.Name);
-            return new UpdateResult(false, null, ex.Message, urlAction, UpdateOutcome.Failed);
+            return new UpdateResult(false, null, ex.Message, null, UpdateOutcome.Failed);
         }
         finally
         {
-            if (stoppedGo2Rtc)
+            if (startGo2Rtc)
             {
-                _logger.LogInformation("Restarting go2rtc after update");
+                _logger.LogInformation("Starting go2rtc after update");
                 _go2Rtc.Restart();
             }
             try { Directory.Delete(tempDir, recursive: true); } catch { /* best-effort cleanup */ }
@@ -480,7 +496,7 @@ public class DependencyManagerService : IDependencyManagerService
             .Where(m => m.Id == moduleId)
             .SelectMany(m => m.Dependencies)
             .FirstOrDefault(d => d.Name == name);
-        if (dep is null) return null;
+        if (dep is null || _resolver.Refusal(name, Path.GetDirectoryName(Path.GetFullPath(executablePath))!) is not null) return null;
 
         // Run the version command using the manual path as the executable
         var parts = dep.VersionCommand.Split(' ', 2);
@@ -488,10 +504,10 @@ public class DependencyManagerService : IDependencyManagerService
 
         try
         {
-            var result = await _executor.ExecuteAsync(executablePath, args);
+            var result = await _executor.ExecuteWithLimitAsync(executablePath, args);
             if (result.ExitCode != 0) return null;
 
-            var version = ExtractVersion(result.StandardOutput, dep.VersionPattern);
+            var version = ReadVersion(result, dep.VersionPattern);
             if (version is null) return null;
 
             // Persist to DB so future scans find it as "Previously configured"
@@ -529,19 +545,53 @@ public class DependencyManagerService : IDependencyManagerService
         var exeName = InstallPathResolver.WithExecutableSuffix(dep.ExecutableName);
 
         var localExe = Path.Combine(installDir, exeName);
-        if (!File.Exists(localExe))
+        if (!File.Exists(localExe) || _resolver.Refusal(dep.Name, installDir) is not null || !SetOwnFilesRight(dep, installDir))
             return null;
 
         try
         {
-            var localResult = await _executor.ExecuteAsync(localExe, args);
+            var localResult = await _executor.ExecuteWithLimitAsync(localExe, args);
             if (localResult.ExitCode == 0)
-                return ExtractVersion(localResult.StandardOutput, dep.VersionPattern);
+                return ReadVersion(localResult, dep.VersionPattern);
         }
         catch { /* binary exists but failed to run */ }
 
         return null;
     }
+
+    /// <summary>
+    /// Puts our files into the folder of an installed tool again if they are missing or differ, e.g.
+    /// because this version of Control Menu brings newer ones. A folder the user chose is not changed.
+    /// </summary>
+    /// <returns>Whether the tool may be started.</returns>
+    private bool SetOwnFilesRight(ModuleDependency dep, string toolDir)
+    {
+        if (OwnToolFiles.AreInPlace(dep, toolDir)) return true;
+
+        var names = string.Join(", ", dep.OwnFiles.Keys);
+        if (!OwnToolFiles.IsAppFolder(dep, toolDir))
+        {
+            _logger.LogWarning("{Name} in {Dir} runs without the {Files} of Control Menu, because this folder was chosen by the user",
+                dep.Name, toolDir, names);
+            return true;
+        }
+
+        try
+        {
+            OwnToolFiles.Put(dep, toolDir);
+            _logger.LogInformation("Put the {Files} of Control Menu beside {Name}", names, dep.Name);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogError(ex, "Could not put the {Files} of Control Menu beside {Name} in {Dir}: it is not started", names, dep.Name, toolDir);
+            return false;
+        }
+    }
+
+    /// <summary>go2rtc 1.9.14 writes its version to the output, newer ones to the error text.</summary>
+    private static string? ReadVersion(CommandResult result, string pattern) =>
+        ExtractVersion(result.StandardOutput, pattern) ?? ExtractVersion(result.StandardError, pattern);
 
     private static string? ExtractVersion(string output, string pattern)
     {
@@ -564,10 +614,8 @@ public class DependencyManagerService : IDependencyManagerService
         if (moduleDep.GitHubRepo is null) return;
 
         using var doc = await FetchGitHubReleaseAsync(moduleDep.GitHubRepo);
-        if (!doc.RootElement.TryGetProperty("tag_name", out var tagProp)) return;
-
-        var tag = tagProp.GetString()?.TrimStart('v');
-        if (tag is null) return;
+        if (VersionOfRelease(doc) is not { Length: > 0 } tag)
+            throw new InvalidOperationException($"Could not look for updates: the newest release of {moduleDep.GitHubRepo} names no version");
 
         entity.LatestKnownVersion = tag;
         entity.Status = CompareVersions(entity.InstalledVersion, entity.LatestKnownVersion) < 0
@@ -596,7 +644,11 @@ public class DependencyManagerService : IDependencyManagerService
         var content = await client.GetStringAsync(moduleDep.VersionCheckUrl);
 
         var match = Regex.Match(content, moduleDep.VersionCheckPattern, RegexOptions.Singleline);
-        if (!match.Success) return;
+        if (!match.Success)
+        {
+            if (moduleDep.SourceType != UpdateSourceType.DirectUrl) return;
+            throw new InvalidOperationException($"Could not look for updates: {moduleDep.VersionCheckUrl} names no version");
+        }
 
         string latestVersion;
         if (match.Groups.Count > 2)
@@ -605,9 +657,7 @@ public class DependencyManagerService : IDependencyManagerService
         else
             latestVersion = match.Groups[1].Value;
 
-        entity.LatestKnownVersion = latestVersion;
-
-        entity.Status = CompareVersions(entity.InstalledVersion, latestVersion) < 0
+        var status = CompareVersions(entity.InstalledVersion, latestVersion) < 0
             ? DependencyStatus.UpdateAvailable
             : DependencyStatus.UpToDate;
 
@@ -617,46 +667,31 @@ public class DependencyManagerService : IDependencyManagerService
         {
             entity.DownloadUrl = moduleDep.DownloadUrlTemplate.Replace("{version}", latestVersion);
         }
-        // Update download URL if the current one contains an old version-encoded filename
+        // The address of the new version is on the page. Without it the row stays as it was.
         else if (moduleDep.SourceType == UpdateSourceType.DirectUrl
-            && entity.Status == DependencyStatus.UpdateAvailable
+            && status == DependencyStatus.UpdateAvailable
             && moduleDep.DownloadUrl is not null)
         {
-            var updatedUrl = BuildVersionedDownloadUrl(moduleDep.DownloadUrl, content, moduleDep);
-            if (updatedUrl is not null)
-                entity.DownloadUrl = updatedUrl;
+            entity.DownloadUrl = BuildVersionedDownloadUrl(content, moduleDep)
+                ?? throw new InvalidOperationException($"Could not look for updates: {moduleDep.VersionCheckUrl} does not list the file");
         }
+
+        entity.LatestKnownVersion = latestVersion;
+        entity.Status = status;
     }
 
-    /// <remarks>
-    /// Targets a sqlite.org-style download index: <paramref name="dep"/>'s <c>AssetPattern</c> (or the
-    /// historical sqlite-tools fallback) locates the versioned filename on the page, and the URL is
-    /// rebuilt from sqlite.org's year-directory scheme. <c>AssetPattern</c> generalises only the
-    /// filename match — the host/scheme stays sqlite-specific, so today this is reached only by the
-    /// sqlite3 DirectUrl dependency. A future non-sqlite DirectUrl dep would also need host handling.
-    /// </remarks>
-    internal static string? BuildVersionedDownloadUrl(string templateUrl, string pageContent, ModuleDependency dep)
+    /// <summary>
+    /// The address of the newest file from the product list on sqlite's page, or null if it is not there:
+    /// the path has the year of the release in it, so it cannot be known before. The host is always
+    /// sqlite.org. <paramref name="dep"/>'s <c>AssetPattern</c>, or sqlite-tools for this system, names the
+    /// file. Only sqlite3 comes here.
+    /// </summary>
+    internal static string? BuildVersionedDownloadUrl(string page, ModuleDependency dep)
     {
-        // Find the actual download URL on the page that matches the dependency's declared asset
-        // pattern (wrapped in a capture group so Groups[1] is the filename). Fall back to the
-        // historical sqlite-tools pattern for a DirectUrl dep that declares no AssetPattern.
         var platform = OperatingSystem.IsWindows() ? "win" : "linux";
-        var pattern = dep.AssetPattern is { Length: > 0 } ap
-            ? $"({ap})"
-            : $@"(sqlite-tools-{platform}-x64-\d+\.zip)";
-        var match = Regex.Match(pageContent, pattern);
-        if (!match.Success) return null;
-
-        var filename = match.Groups[1].Value;
-        // Reconstruct the full URL based on the page's year directory
-        var yearMatch = Regex.Match(pageContent, @"href=""(\d{4})/" + Regex.Escape(filename));
-        if (yearMatch.Success)
-            return $"https://sqlite.org/{yearMatch.Groups[1].Value}/{filename}";
-
-        // Fall back: replace the version-encoded part of the template URL
-        var templateFilename = Path.GetFileName(new Uri(templateUrl).AbsolutePath);
-        var templateDir = templateUrl[..templateUrl.LastIndexOf('/')];
-        return $"{templateDir}/{filename}";
+        var pattern = dep.AssetPattern is { Length: > 0 } declared ? declared : $@"sqlite-tools-{platform}-x64-\d+\.zip";
+        var path = UpstreamChecksum.SqliteProducts(page).FirstOrDefault(p => Regex.IsMatch(p.File, $@"\A(?:{pattern})\z")).Path;
+        return path is null ? null : "https://sqlite.org/" + path;
     }
 
     private async Task<AssetMatch?> ResolveGitHubAssetAsync(ModuleDependency moduleDep)
@@ -688,7 +723,7 @@ public class DependencyManagerService : IDependencyManagerService
                 if (Regex.IsMatch(name, basePattern)
                     && (!requirePlatformToken || name.Contains(platformToken)))
                 {
-                    matches.Add(new AssetMatch(name, url, size, AutoSelected: true));
+                    matches.Add(new AssetMatch(name, url, size, AutoSelected: true, VersionOfRelease(doc)));
                 }
             }
         }
@@ -702,15 +737,18 @@ public class DependencyManagerService : IDependencyManagerService
         return null;
     }
 
+    private static string? VersionOfRelease(System.Text.Json.JsonDocument release) =>
+        release.RootElement.TryGetProperty("tag_name", out var tag) ? tag.GetString()?.TrimStart('v') : null;
+
     private async Task<System.Text.Json.JsonDocument> FetchGitHubReleaseAsync(string repo)
     {
         var client = _httpFactory.CreateClient("github-api");
         var url = $"https://api.github.com/repos/{repo}/releases/latest";
-        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Add("Accept", "application/vnd.github+json");
         request.Headers.Add("User-Agent", "ControlMenu");
 
-        var response = await client.SendAsync(request);
+        using var response = await client.SendAsync(request);
         response.EnsureSuccessStatusCode();
 
         var stream = await response.Content.ReadAsStreamAsync();
@@ -808,40 +846,84 @@ public class DependencyManagerService : IDependencyManagerService
         return dep?.InstallPath is not null;
     }
 
+    /// <summary>
+    /// Compares the numbers before a dash first. If they are equal, what is behind the dash decides: a
+    /// number counts up (ImageMagick: 7.1.2-25, 7.1.2-26), a word is a version before the final one
+    /// (vtracer: 1.0.0-alpha.3, 1.0.0). A tool that is not installed is older than everything.
+    /// </summary>
     private static int CompareVersions(string? installed, string? latest)
     {
         if (installed is null || latest is null) return -1;
 
-        var iParts = installed.Split('.').Select(s => int.TryParse(s, out var v) ? v : 0).ToArray();
-        var lParts = latest.Split('.').Select(s => int.TryParse(s, out var v) ? v : 0).ToArray();
-        var len = Math.Max(iParts.Length, lParts.Length);
-
-        for (var i = 0; i < len; i++)
+        var (a, aRest) = SplitAtDash(installed);
+        var (b, bRest) = SplitAtDash(latest);
+        for (var i = 0; i < Math.Max(a.Length, b.Length); i++)
         {
-            var a = i < iParts.Length ? iParts[i] : 0;
-            var b = i < lParts.Length ? lParts[i] : 0;
-            if (a != b) return a.CompareTo(b);
+            var difference = NumberAt(a, i).CompareTo(NumberAt(b, i));
+            if (difference != 0) return difference;
         }
 
-        return 0;
+        return Rank(aRest) != Rank(bRest) ? Rank(aRest).CompareTo(Rank(bRest)) : CompareRests(aRest, bRest);
+
+        static (string[] Numbers, string[] BehindDash) SplitAtDash(string version)
+        {
+            var parts = version.Split('+')[0].Split('-', 2);
+            return (parts[0].Split('.'), parts.Length > 1 ? parts[1].Split('.') : []);
+        }
+
+        static long NumberAt(string[] parts, int i) => i < parts.Length && long.TryParse(parts[i], out var n) ? n : 0;
+
+        static int Rank(string[] rest) => rest.Length == 0 ? 0 : long.TryParse(rest[0], out _) ? 1 : -1;
+
+        // As in SemVer: numbers as numbers, words by the alphabet, the longer one is newer.
+        static int CompareRests(string[] a, string[] b)
+        {
+            for (var i = 0; i < Math.Min(a.Length, b.Length); i++)
+            {
+                var numbers = (long.TryParse(a[i], out var x), long.TryParse(b[i], out var y));
+                var difference = numbers switch
+                {
+                    (true, true) => x.CompareTo(y),
+                    (false, false) => string.CompareOrdinal(a[i], b[i]),
+                    (true, false) => -1,
+                    (false, true) => 1
+                };
+                if (difference != 0) return difference;
+            }
+            return a.Length.CompareTo(b.Length);
+        }
     }
 
-    private static string? FindExecutable(string dir, string exeName)
+    /// <summary>All files that lie beside the new program, itself last: an update that is cut off in the
+    /// middle still shows the old version, and is offered again.</summary>
+    internal static List<(string Source, string Name)> FilesToInstall(string newExe) =>
+        Directory.GetFiles(Path.GetDirectoryName(newExe)!).OrderBy(file => file == newExe)
+            .Select(file => (file, Path.GetFileName(file))).ToList();
+
+    /// <summary>Up to 1.3.1 an update left the old program as .bak. In a folder that the user chose such a
+    /// file could be theirs, so it is only looked for in the app's own.</summary>
+    private static void DeleteCopyOfOldVersions(string exe)
     {
-        var exe = InstallPathResolver.WithExecutableSuffix(exeName);
-        return Directory.EnumerateFiles(dir, exe, SearchOption.AllDirectories).FirstOrDefault();
+        try { File.Delete(exe + ".bak"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* the next update tries again */ }
     }
 
-    private static string? FindInstallSource(string extractDir, string exeName)
-    {
-        var exe = FindExecutable(extractDir, exeName);
-        return exe is not null ? Path.GetDirectoryName(exe) : null;
-    }
-
-    private static IEnumerable<string> GetManagedFiles(ModuleDependency dep)
+    /// <summary>Finds the program of the tool in an unpacked download. If it has another name there, it
+    /// gets the one under which it is installed.</summary>
+    private static string? FindExecutable(string dir, ModuleDependency dep)
     {
         var exe = InstallPathResolver.WithExecutableSuffix(dep.ExecutableName);
-        return [exe, .. dep.RelatedFiles];
+        foreach (var name in (string[])[exe, .. dep.NamesInDownload])
+        {
+            var found = Directory.EnumerateFiles(dir, name, SearchOption.AllDirectories).FirstOrDefault();
+            if (found is null) continue;
+            if (name == exe) return found;
+
+            var renamed = Path.Combine(Path.GetDirectoryName(found)!, exe);
+            File.Move(found, renamed);
+            return renamed;
+        }
+        return null;
     }
 
     /// <summary>
@@ -855,15 +937,20 @@ public class DependencyManagerService : IDependencyManagerService
     ///   • DirectUrl source: version-check URL pattern result as-is.
     ///
     /// Priority:
-    ///   1. entity.LatestKnownVersion — authoritative; set by CheckDependencyAsync from the source.
-    ///   2. Version regex from the asset filename — fallback when no prior check has run.
-    ///   3. entity.InstalledVersion — last resort; this is the OLD version, so the KnownHashes
+    ///   1. asset.Version — of the very release the file was found in (GitHub). There may be a newer one
+    ///      than at the last check.
+    ///   2. entity.LatestKnownVersion — set by CheckDependencyAsync from the source.
+    ///   3. Version regex from the asset filename — fallback when no prior check has run.
+    ///   4. entity.InstalledVersion — last resort; this is the OLD version, so the KnownHashes
     ///      lookup will almost certainly miss, and the verifier falls through to Unverified
     ///      (correct fail-closed behavior — no hash → not pinned-verified).
     /// </summary>
     private static string ResolveTargetVersion(Dependency entity, AssetMatch asset)
     {
-        // Prefer the authoritative version recorded during CheckDependencyAsync.
+        if (asset.Version is not null)
+            return asset.Version;
+
+        // The version recorded during CheckDependencyAsync.
         if (entity.LatestKnownVersion is not null)
             return entity.LatestKnownVersion;
 

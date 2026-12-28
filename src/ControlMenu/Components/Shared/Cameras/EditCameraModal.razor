@@ -28,6 +28,10 @@
                 <span>Password</span>
                 <input type="password" class="form-control" @bind="_password" placeholder="(unchanged if blank)" />
             </label>
+            @if (_loginUnreadable)
+            {
+                <div class="form-hint" style="color: var(--danger-color);">@ControlMenu.Services.UnreadableSecret.Notice("login")</div>
+            }
             <label class="form-field form-field-inline">
                 <input type="checkbox" @bind="_camera.Enabled" />
                 <span>Enabled</span>
@@ -86,7 +90,9 @@
 
     private Camera _camera = default!;
     private string _username = "";
+    private string _usernameAtOpening = "";
     private string _password = "";
+    private bool _loginUnreadable;
     private string? _error;
     private bool _busy;
 
@@ -113,7 +119,8 @@
             HardwareId = Camera.HardwareId,
         };
         var creds = await CameraService.GetCredentialsAsync(Camera.Id);
-        if (creds is not null) _username = creds.Value.Username;
+        if (creds is not null) _username = _usernameAtOpening = creds.Value.Username;
+        _loginUnreadable = await CameraService.IsLoginUnreadableAsync(Camera.Id);
     }
 
     private async Task SaveAsync()
@@ -124,6 +131,12 @@
             _error = "Name is required";
             return;
         }
+        // There is nothing readable that the missing half could be taken from. Both empty leaves the login as it is.
+        if (_loginUnreadable && string.IsNullOrEmpty(_username) != string.IsNullOrEmpty(_password))
+        {
+            _error = string.IsNullOrEmpty(_username) ? "Enter the user name too" : "Enter the password too";
+            return;
+        }
 
         _busy = true;
         StateHasChanged();
@@ -131,21 +144,15 @@
         {
             await CameraService.UpdateAsync(_camera);
 
+            // Only what was changed here is taken from here. The other half is what is saved now: another page may
+            // have saved a newer login since this window was opened.
+            var stored = await CameraService.GetCredentialsAsync(_camera.Id);
+            var usernameChanged = _username != _usernameAtOpening;
+            var username = usernameChanged || stored is null ? _username : stored.Value.Username;
             if (!string.IsNullOrEmpty(_password))
-            {
-                // User entered a new password — store it.
-                await CameraService.SetCredentialsAsync(_camera.Id, _username, _password);
-            }
-            else
-            {
-                // Password blank — only re-store if username changed (so the stored
-                // password stays paired with the right username).
-                var stored = await CameraService.GetCredentialsAsync(_camera.Id);
-                if (stored is not null && _username != stored.Value.Username)
-                {
-                    await CameraService.SetCredentialsAsync(_camera.Id, _username, stored.Value.Password);
-                }
-            }
+                await CameraService.SetCredentialsAsync(_camera.Id, username, _password);
+            else if (usernameChanged && stored is not null)
+                await CameraService.SetCredentialsAsync(_camera.Id, username, stored.Value.Password);
 
             await CloseAsync();
         }

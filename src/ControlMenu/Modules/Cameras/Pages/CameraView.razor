@@ -19,7 +19,48 @@ else if (!Go2Rtc.IsRunning)
     <div class="camera-not-configured">
         <i class="bi bi-exclamation-triangle"></i>
         <h2>Streaming service unavailable</h2>
-        <p>go2rtc is not running. Check <a href="/settings/dependencies">Settings &gt; Dependencies</a>.</p>
+        @switch (Go2Rtc.Problem)
+        {
+            case Go2RtcProblem.TooOld:
+                <p>The installed go2rtc is older than version 1.9.12. Older versions cannot be locked against other
+                    computers and web pages, so it is not started. In
+                    <a href="/settings/dependencies">Settings &gt; Dependencies</a> reset the install path of go2rtc to
+                    its default, then restart Control Menu: it then uses the go2rtc that comes with it.</p>
+                break;
+            case Go2RtcProblem.VersionUnknown:
+                <p>Control Menu could not find out which version of go2rtc is installed, so it is not started.
+                    Close Control Menu, delete the go2rtc folder and start Control Menu again: it then puts the one there
+                    that comes with it. <a href="/settings/dependencies">Settings &gt; Dependencies</a> shows where the
+                    folder is. If you chose that folder yourself, reset the install path there to its default instead,
+                    then restart Control Menu.</p>
+                break;
+            case Go2RtcProblem.ReplacementFailed:
+                <p>The installed go2rtc is too old, and it could not be replaced by the one that comes with Control
+                    Menu, so it is not started. Restart this computer and start Control Menu again. If this message stays,
+                    close Control Menu, delete the go2rtc folder and start Control Menu again: it then puts the new one
+                    there. <a href="/settings/dependencies">Settings &gt; Dependencies</a> shows where the folder is.</p>
+                break;
+            case Go2RtcProblem.PortTaken:
+                <p>Another program uses port 1984, which the cameras need. It can also be a second go2rtc. Close that
+                    program, then restart Control Menu.</p>
+                break;
+            case Go2RtcProblem.ForeignFile:
+                <p>go2rtc is not started, because <code>@Go2Rtc.ForeignFile</code> belongs to another Windows account, or
+                    it cannot be told to whom. If you do not know it, delete it, or have an administrator do it, and
+                    start Control Menu again.</p>
+                break;
+            default:
+                <p>go2rtc is not running. Check <a href="/settings/dependencies">Settings &gt; Dependencies</a>.</p>
+                break;
+        }
+    </div>
+}
+else if (_loginUnreadable)
+{
+    <div class="camera-not-configured">
+        <i class="bi bi-exclamation-triangle"></i>
+        <h2>The login of this camera is missing</h2>
+        <p>@UnreadableSecret.Notice("login") Open <a href="/settings/cameras">Settings &gt; Cameras</a> and edit the camera.</p>
     </div>
 }
 else
@@ -37,6 +78,7 @@ else
     [Inject] private ICameraChangeNotifier CameraNotifier { get; set; } = default!;
 
     private Camera? _camera;
+    private bool _loginUnreadable;
 
     protected override async Task OnInitializedAsync()
     {
@@ -53,6 +95,7 @@ else
     {
         if (Guid.TryParse(CameraId, out var id))
         {
+            _loginUnreadable = await CameraService.IsLoginUnreadableAsync(id);
             _camera = await CameraService.GetAsync(id);
         }
         else

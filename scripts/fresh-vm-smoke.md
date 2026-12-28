@@ -194,8 +194,8 @@ first launch, not at install time).
 ### 5. [VM] Launch via Start Menu shortcut
 
 - Open Start Menu, search "Control Menu", click the shortcut.
-- **First launch only:** UAC prompt fires for the install-root ACL grant
-  (`InstallAcl.cs`). Accept it.
+- NO UAC prompt appears, at the first launch or later. (After an upgrade over
+  1.3.1 or older, one may come, once, for `icacls.exe`. Accept it.)
 - A console window opens (Phase 1; Phase 2 hides it via tray).
 - The default browser auto-opens to `http://localhost:5159`. If it does not
   auto-open within 10 seconds, open it manually.
@@ -224,8 +224,7 @@ C:\ProgramData\ControlMenu\dependencies\               (populated by dep manager
 ```
 
 Open `launcher.log` and confirm the Phase 1 entry sequence is present (INSTALL
-hook, ACL grant, single-instance check, child supervisor start) with no ERROR
-lines.
+hook, single-instance check, child supervisor start) with no ERROR lines.
 
 ### 6. [VM] Persist user data (survives-update checkpoint)
 
@@ -284,21 +283,23 @@ In the browser at `http://localhost:5159`:
 **Expected sequence (observable in `launcher.log`):**
 - `VelopackUpdateService` downloads the delta/full package.
 - App sends exit code 75 to the launcher (stop-for-update signal).
-- Launcher logs pre-apply hygiene: daemon stop, wait, confirm.
-- Launcher logs "Phase 3 lands apply orchestration" (Phase 1 stub; apply is
-  deferred to Phase 3).
-- Velopack's `Update.exe` applies the new package to `current\`.
-- Launcher exits (no auto-relaunch in Phase 1).
+- Launcher logs pre-apply hygiene: its own adb ended, any other left alone.
+- Launcher logs "update: installation of <new-numeric> over <old-numeric>
+  started" and exits.
+- Velopack's `Update.exe` asks for administrator rights (UAC prompt: accept it)
+  and puts the new package into `current\`. Its log is in
+  `%LocalAppData%\velopack`.
+- The launcher starts again by itself, not elevated, and logs the new version.
 
-**Phase 1 manual step:** The app does NOT auto-relaunch (that is Phase 2 via
-tray / Phase 3 via Servy). Relaunch manually via the Start Menu shortcut.
+Do NOT relaunch by hand: that the app comes back is part of the test. Reload the
+page in the browser once it answers again.
 
 ### 9. [VM] Verify post-update state (Mode B only)
 
-After manual relaunch:
+After the app has come back by itself:
 
 **Version check:**
-- Open Settings -> General. The displayed version should be `<new-numeric>`.
+- Open Settings -> General. It should say "Updated to `<new-numeric>`."
 - Or check file mtime: `C:\Program Files\ControlMenu\current\ControlMenuLauncher.exe`
   mtime should be after the `{new}` build time.
 
@@ -331,7 +332,8 @@ All Mode A criteria PLUS steps 7-9 complete without crashes or ERROR log
 entries.
 
 Specifically:
-- `<new-numeric>` binaries are present in `current\` after manual relaunch.
+- `<new-numeric>` binaries are present in `current\`, and the app came back
+  without a manual relaunch.
 - Camera entry and Jellyfin Compose path from step 6 are unchanged after
   the update.
 - `C:\ProgramData\ControlMenu\` was NOT touched by the Velopack update
@@ -375,7 +377,7 @@ This is the baseline for the next phase's testing.
 
 **If 3+ retries fail with different symptoms each time:** halt and surface to
 user. This pattern suggests an architectural issue (path resolver, hook
-ordering, install-root ACL timing) that requires spec amendment before
+ordering, program folder rights) that requires spec amendment before
 continuing.
 
 ---

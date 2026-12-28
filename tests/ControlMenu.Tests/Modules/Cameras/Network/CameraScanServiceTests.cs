@@ -106,6 +106,94 @@ public class CameraScanServiceTests
     }
 
     [Fact]
+    public async Task StartScanAsync_TwoCamerasAtOneAddress_BothCountAsRegistered()
+    {
+        // One recorder with two channels.
+        var channels = new[] { "Porch", "Garden" }
+            .Select(name => new Camera { Id = Guid.NewGuid(), Name = name, IpAddress = "192.168.1.50" }).ToArray();
+        var sut = CreateSut();
+        _cameraSvc.Setup(s => s.GetAllAsync()).ReturnsAsync(channels);
+        _onvifDisc.Setup(d => d.ProbeAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnvifProbeResponse>
+            {
+                new("192.168.1.50", null, null, "http://192.168.1.50/onvif/device_service"),
+                new("192.168.1.51", null, null, "http://192.168.1.51/onvif/device_service"),
+            });
+
+        await sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") });
+
+        Assert.Equal(ScanPhase.Complete, sut.Phase);
+        Assert.Equal("192.168.1.51", Assert.Single(sut.Hits).IpAddress);
+        _cameraSvc.Verify(s => s.UpdateLastSeenAsync(channels[0].Id), Times.Once);
+    }
+
+    [Theory]
+    [InlineData(true)]  // canceled while the ONVIF branch waits
+    [InlineData(false)] // canceled while the TCP branch waits
+    public async Task CancelAsync_TellsThePages_AndTheNextScanRuns(bool inOnvif)
+    {
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task UntilCanceled(CancellationToken ct)
+        {
+            var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = ct.Register(() => canceled.TrySetCanceled(ct));
+            waiting.TrySetResult();
+            await canceled.Task;
+        }
+        var hold = true;
+        _onvifDisc.Setup(d => d.ProbeAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns(async (TimeSpan _, CancellationToken ct) =>
+            {
+                if (hold && inOnvif) await UntilCanceled(ct);
+                return new List<OnvifProbeResponse>();
+            });
+        _rtsp.Setup(r => r.ProbeTcpAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Returns(async (string _, int _, TimeSpan _, CancellationToken ct) =>
+            {
+                if (hold && !inOnvif) await UntilCanceled(ct);
+                return false;
+            });
+        var sut = CreateSut();
+        var events = new System.Collections.Concurrent.ConcurrentQueue<CameraScanEvent>();
+        using var sub = sut.Subscribe(events.Enqueue);
+
+        var scan = sut.StartScanAsync(new[] { Subnet("192.168.1.0/24") });
+        await AsyncSignal.ArrivesAsync(waiting.Task);
+        await sut.CancelAsync();
+        await AsyncSignal.ArrivesAsync(scan);
+
+        Assert.Equal(ScanPhase.Idle, sut.Phase);
+        Assert.Single(events, e => e is CameraScanCanceledEvent);
+        Assert.DoesNotContain(events, e => e is CameraScanCompletedEvent);
+
+        hold = false;
+        await sut.StartScanAsync(new[] { Subnet("192.168.1.0/24") });
+        Assert.Equal(ScanPhase.Complete, sut.Phase);
+    }
+
+    [Fact]
+    public async Task AScanThatFails_SaysSo_AndTheNextOneRuns()
+    {
+        _onvifDisc.Setup(d => d.ProbeAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OnvifProbeResponse>());
+        var sut = CreateSut();
+        _cameraSvc.SetupSequence(s => s.GetAllAsync())
+            .ThrowsAsync(new InvalidOperationException("the database is locked"))
+            .ReturnsAsync(Array.Empty<Camera>());
+        var events = new System.Collections.Concurrent.ConcurrentQueue<CameraScanEvent>();
+        using var sub = sut.Subscribe(events.Enqueue);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") }));
+
+        Assert.Equal(ScanPhase.Idle, sut.Phase);
+        Assert.Single(events, e => e is CameraScanCanceledEvent); // a page that shows "Scanning" stops showing it
+
+        await sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") });
+        Assert.Equal(ScanPhase.Complete, sut.Phase);
+    }
+
+    [Fact]
     public async Task StartScanAsync_OnvifBranchFails_RtspBranchStillRuns()
     {
         _onvifDisc.Setup(d => d.ProbeAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))

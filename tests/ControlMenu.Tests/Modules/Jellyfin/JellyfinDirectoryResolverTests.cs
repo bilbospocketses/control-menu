@@ -48,7 +48,7 @@ public class JellyfinDirectoryResolverTests
         var oldDir = Path.Combine(temp.Path, "old");
         var newDir = Path.Combine(temp.Path, "new");
         Directory.CreateDirectory(Path.Combine(oldDir, "media-cards"));
-        File.WriteAllText(Path.Combine(oldDir, "jellyfin_a.db"), "db");
+        File.WriteAllText(Path.Combine(oldDir, "jellyfin_20260101_000000.db"), "db");
         File.WriteAllText(Path.Combine(oldDir, "media-cards", "Movies-20260101-000000.png"), "png");
 
         var resolver = new JellyfinDirectoryResolver(ConfigReturning().Object, new TestPathResolver(temp.Path));
@@ -56,7 +56,7 @@ public class JellyfinDirectoryResolverTests
 
         Assert.True(result.Success);
         Assert.Equal(2, result.MovedCount);
-        Assert.True(File.Exists(Path.Combine(newDir, "jellyfin_a.db")));
+        Assert.True(File.Exists(Path.Combine(newDir, "jellyfin_20260101_000000.db")));
         Assert.True(File.Exists(Path.Combine(newDir, "media-cards", "Movies-20260101-000000.png")));
         Assert.False(File.Exists(Path.Combine(oldDir, "media-cards", "Movies-20260101-000000.png")));
     }
@@ -68,7 +68,7 @@ public class JellyfinDirectoryResolverTests
         // was invisible in the UI.
         using var temp = new TempDir();
         Directory.CreateDirectory(Path.Combine(temp.Path, "media-cards"));
-        File.WriteAllText(Path.Combine(temp.Path, "jellyfin_a.db"), "12345");
+        File.WriteAllText(Path.Combine(temp.Path, "jellyfin_20260101_000000.db"), "12345");
         File.WriteAllText(Path.Combine(temp.Path, "media-cards", "Movies-20260101-000000.png"), "1234567");
         File.WriteAllText(Path.Combine(temp.Path, "unrelated.txt"), "x");   // never counted
 
@@ -77,6 +77,65 @@ public class JellyfinDirectoryResolverTests
 
         Assert.Equal(2, stats.FileCount);
         Assert.Equal(12, stats.TotalBytes);
+    }
+
+    [Fact]
+    public async Task MigrateBackupsAsync_LeavesDatabasesTheAppDidNotWrite()
+    {
+        // Moving somebody else's database out of a shared folder breaks whatever uses it.
+        using var temp = new TempDir();
+        var oldDir = Path.Combine(temp.Path, "old");
+        var newDir = Path.Combine(temp.Path, "new");
+        Directory.CreateDirectory(oldDir);
+        File.WriteAllText(Path.Combine(oldDir, "jellyfin_20260101_000000.db"), "backup");
+        File.WriteAllText(Path.Combine(oldDir, "library.db"), "foreign");
+        File.WriteAllText(Path.Combine(oldDir, "jellyfin.db"), "foreign");
+
+        var resolver = new JellyfinDirectoryResolver(ConfigReturning().Object, new TestPathResolver(temp.Path));
+        var result = await resolver.MigrateBackupsAsync(oldDir, newDir);
+
+        Assert.True(result.Success);
+        Assert.Equal(1, result.MovedCount);
+        Assert.True(File.Exists(Path.Combine(newDir, "jellyfin_20260101_000000.db")));
+        Assert.True(File.Exists(Path.Combine(oldDir, "library.db")));
+        Assert.True(File.Exists(Path.Combine(oldDir, "jellyfin.db")));
+    }
+
+    [Fact]
+    public async Task PartialBackups_AreNeitherCountedNorMoved()
+    {
+        const string id = "0123456789abcdef0123456789abcdef";
+        using var temp = new TempDir();
+        var oldDir = Path.Combine(temp.Path, "old");
+        var newDir = Path.Combine(temp.Path, "new");
+        Directory.CreateDirectory(Path.Combine(oldDir, "media-cards"));
+        File.WriteAllText(Path.Combine(oldDir, "jellyfin_20260101_000000.db"), "12345");
+        File.WriteAllText(Path.Combine(oldDir, $"jellyfin_20260102_000000.db.{id}.partial"), "half");
+        File.WriteAllText(Path.Combine(oldDir, "media-cards", "Movies-20260101-000000.png"), "1234567");
+        File.WriteAllText(Path.Combine(oldDir, "media-cards", $"Movies-20260102-000000.png.{id}.partial"), "half");
+        var resolver = new JellyfinDirectoryResolver(ConfigReturning().Object, new TestPathResolver(temp.Path));
+
+        Assert.Equal(new BackupDirectoryStats(2, 12), resolver.GetBackupStats(oldDir));
+
+        var result = await resolver.MigrateBackupsAsync(oldDir, newDir);
+
+        Assert.Equal(2, result.MovedCount);
+        Assert.Equal(["Movies-20260101-000000.png", "jellyfin_20260101_000000.db"],
+            Directory.GetFiles(newDir, "*", SearchOption.AllDirectories).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void GetBackupStats_DoesNotCountDatabasesTheAppDidNotWrite()
+    {
+        using var temp = new TempDir();
+        File.WriteAllText(Path.Combine(temp.Path, "jellyfin_20260101_000000.db"), "12345");
+        File.WriteAllText(Path.Combine(temp.Path, "library.db"), "1234567");
+
+        var resolver = new JellyfinDirectoryResolver(ConfigReturning().Object, new TestPathResolver(temp.Path));
+        var stats = resolver.GetBackupStats(temp.Path);
+
+        Assert.Equal(1, stats.FileCount);
+        Assert.Equal(5, stats.TotalBytes);
     }
 
     [Fact]
@@ -175,8 +234,13 @@ public class JellyfinDirectoryResolverTests
         var lockedPath = Path.Combine(oldDir, "locked.db");
         File.WriteAllText(lockedPath, "y");
 
-        // Hold an exclusive lock on locked.db
-        using var lockStream = new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None);
+        // Neither the move nor the copy of locked.db may succeed. Windows refuses both for a file that
+        // is held open; Linux moves such a file, so there a folder stands where it would go.
+        using var lockStream = OperatingSystem.IsWindows()
+            ? new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.None)
+            : null;
+        if (!OperatingSystem.IsWindows())
+            Directory.CreateDirectory(Path.Combine(newDir, "locked.db"));
 
         var paths = new TestPathResolver(temp.Path);
         var resolver = new JellyfinDirectoryResolver(ConfigReturning().Object, paths);
@@ -186,7 +250,8 @@ public class JellyfinDirectoryResolverTests
         Assert.Equal(1, result.FailedCount);
         Assert.Single(result.FailedFiles);
         Assert.Equal("locked.db", result.FailedFiles[0]);
-        Assert.True(File.Exists(Path.Combine(newDir, "a.db")));
+        Assert.True(File.Exists(lockedPath));
+        Assert.Equal(["a.db"], Directory.GetFiles(newDir).Select(Path.GetFileName)); // and no half copy
     }
 
     private sealed class TempDir : IDisposable

@@ -85,6 +85,15 @@ jobs:
       - name: Build
         run: dotnet build ControlMenu.sln -c Release --no-restore
 
+      # The picture tests run the programs the app ships, in the shipped versions. Each script
+      # checks its pinned SHA-256. Without these the tests that need them are red, not skipped.
+      - name: Fetch ImageMagick, potrace and vtracer
+        shell: pwsh
+        run: |
+          foreach ($name in 'magick', 'potrace', 'vtracer') {
+            & "scripts/dependencies/fetch-$name.ps1"
+          }
+
       - name: Test
         run: dotnet test ControlMenu.sln -c Release --no-build --logger "trx;LogFileName=test-results.trx"
 

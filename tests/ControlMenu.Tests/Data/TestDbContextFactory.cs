@@ -1,6 +1,7 @@
 using ControlMenu.Data;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace ControlMenu.Tests.Data;
 
@@ -79,6 +80,27 @@ public static class TestDbContextFactory
             init.Database.ExecuteSqlRaw(
                 "CREATE UNIQUE INDEX \"IX_Settings_ModuleId_Key\" ON \"Settings\" (COALESCE(\"ModuleId\", ''), \"Key\");");
         }
+
+        return new FileBackedDbContextFactory(dbPath, options);
+    }
+
+    /// <summary>
+    /// A temp file database built by the app's own migrations, so with the indexes a real one has.
+    /// The factories above replace the index on Settings with a stricter one that a real database
+    /// does not have: there, two global settings (<c>ModuleId</c> NULL) can share a key.
+    /// </summary>
+    public static FileBackedDbContextFactory CreateMigratedFactory(params IInterceptor[] interceptors)
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), "ControlMenuTests", Guid.NewGuid().ToString("N") + ".db");
+        Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite($"Data Source={dbPath}")
+            .AddInterceptors([new SqliteBusyTimeoutInterceptor(), .. interceptors])
+            .Options;
+
+        using (var init = new AppDbContext(options))
+            init.Database.Migrate();
 
         return new FileBackedDbContextFactory(dbPath, options);
     }

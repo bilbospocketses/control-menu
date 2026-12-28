@@ -84,7 +84,7 @@ public class DependencyScanTests : IDisposable
 
         // No PATH probing should ever happen
         _mockExecutor.Verify(
-            e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), default),
+            e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 
@@ -105,7 +105,7 @@ public class DependencyScanTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(1, "", "not found", false));
 
         var service = CreateService(module);
@@ -162,7 +162,7 @@ public class DependencyScanTests : IDisposable
 
         // Verify no executor calls were made
         _mockExecutor.Verify(
-            e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), default),
+            e => e.ExecuteAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
     }
 }
@@ -187,4 +187,7 @@ internal class StubScanVerifier(ControlMenu.Services.Verification.VerificationRe
         string filePath, ControlMenu.Modules.ModuleDependency dep,
         string version, CancellationToken ct)
         => Task.FromResult(result);
+
+    public ControlMenu.Services.Verification.VerificationResult VerifySignatures(
+        IReadOnlyList<string> programs, ControlMenu.Modules.ModuleDependency dep) => result;
 }

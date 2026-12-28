@@ -31,6 +31,10 @@
         <input type="password" class="form-control" style="max-width: 300px;"
                placeholder="Enter SMTP password..."
                @bind="_smtpPassword" />
+        @if (_smtpPasswordUnreadable)
+        {
+            <div class="form-hint" style="color: var(--danger-color);">@UnreadableSecret.Notice("password")</div>
+        }
         <div class="form-hint">For Gmail, use an <a href="https://myaccount.google.com/apppasswords" target="_blank">App Password</a>.</div>
     </div>
 
@@ -72,6 +76,8 @@
     private int _smtpPort = 587;
     private string _smtpUsername = "";
     private string _smtpPassword = "";
+    private string _savedSmtpPassword = ""; // written only if the field differs: another page may have saved a newer one
+    private bool _smtpPasswordUnreadable;
     private string _fromEmail = "";
     private string _notificationEmail = "";
     private bool _sendingTest;
@@ -91,7 +97,8 @@
         var portStr = await Config.GetSettingAsync("smtp-port");
         _smtpPort = int.TryParse(portStr, out var p) ? p : 587;
         _smtpUsername = await Config.GetSettingAsync("smtp-username") ?? "";
-        _smtpPassword = await Config.GetSecretAsync("smtp-password") ?? "";
+        _smtpPassword = _savedSmtpPassword = await Config.GetSecretAsync("smtp-password") ?? "";
+        _smtpPasswordUnreadable = await Config.IsSecretUnreadableAsync("smtp-password");
         _fromEmail = await Config.GetSettingAsync("smtp-from-email") ?? "";
         _notificationEmail = await Config.GetSettingAsync("notification-email") ?? "";
         UpdateState();
@@ -118,8 +125,12 @@
         await Config.SetSettingAsync("smtp-port", _smtpPort.ToString());
         if (!string.IsNullOrWhiteSpace(_smtpUsername))
             await Config.SetSettingAsync("smtp-username", _smtpUsername.Trim());
-        if (!string.IsNullOrWhiteSpace(_smtpPassword))
+        if (!string.IsNullOrWhiteSpace(_smtpPassword) && _smtpPassword != _savedSmtpPassword)
+        {
             await Config.SetSecretAsync("smtp-password", _smtpPassword.Trim());
+            _savedSmtpPassword = _smtpPassword;
+            _smtpPasswordUnreadable = false;
+        }
         if (!string.IsNullOrWhiteSpace(_fromEmail))
             await Config.SetSettingAsync("smtp-from-email", _fromEmail.Trim());
         if (!string.IsNullOrWhiteSpace(_notificationEmail))

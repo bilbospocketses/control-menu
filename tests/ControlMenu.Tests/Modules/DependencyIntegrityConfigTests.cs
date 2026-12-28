@@ -1,3 +1,4 @@
+using ControlMenu.Common.Seeding;
 using ControlMenu.Modules;
 using ControlMenu.Modules.AndroidDevices;
 using ControlMenu.Modules.Cameras;
@@ -11,6 +12,19 @@ public class DependencyIntegrityConfigTests
 {
     private static ModuleDependency Dep(IToolModule m, string name) =>
         m.Dependencies.Single(d => d.Name == name);
+
+    [Fact]
+    public void TheLauncherKnowsTheProgramOfEachBundledTool()
+    {
+        // It puts that one in place last. The launcher does not know the modules, so it has its own list.
+        ModuleDependency[] bundled =
+        [
+            Dep(new AndroidDevicesModule(), "adb"), Dep(new JellyfinModule(), "sqlite3"), Dep(new CamerasModule(), "go2rtc"),
+            Dep(new ImagingModule(), "magick"), Dep(new ImagingModule(), "vtracer"), Dep(new ImagingModule(), "potrace")
+        ];
+        foreach (var tool in bundled)
+            Assert.Equal(Path.ChangeExtension(tool.ExecutableName, ".exe"), SeedHydrator.OwnProgram(Path.GetFileName(tool.InstallPath!)));
+    }
 
     [Fact]
     public void Adb_UsesAuthenticodeSignerPin()

@@ -20,7 +20,14 @@
                     <li>Creates a database backup</li>
                     <li>Runs the SQL update on episodes and movies (skipped if the backup failed)</li>
                     <li>Restarts the container</li>
-                    <li>Removes database backups older than @_retentionDays days and card backups beyond the newest three per library</li>
+                    @if (KeepsEveryBackup)
+                    {
+                        <li>Keeps every backup, because the retention in Settings &rarr; Jellyfin is @_retentionDays days</li>
+                    }
+                    else
+                    {
+                        <li>Removes database backups older than @_retentionDays days, but never the newest one, and card backups beyond the newest three per library</li>
+                    }
                 </ol>
                 <p><strong>Jellyfin is offline</strong> while this runs — the container has to be stopped to write to its database safely.</p>
             </div>
@@ -123,17 +130,42 @@ else
 
     // The same default JellyfinService.CleanupOldBackupsAsync falls back to, so the copy and
     // the behaviour cannot disagree -- they did, for anyone who had changed the setting.
-    private int _retentionDays = 5;
+    private int _retentionDays = DatabaseBackups.DefaultRetentionDays;
+    private bool KeepsEveryBackup => DatabaseBackups.KeepsEverything(_retentionDays);
+
+    // Static: one update at a time in the whole app. The page forgets its run on a reload and
+    // offers Start again, and a second run could start Jellyfin while the first one writes.
+    private static readonly SemaphoreSlim OneRun = new(1, 1);
 
     protected override async Task OnInitializedAsync()
     {
-        _retentionDays = int.TryParse(await Config.GetSettingAsync("jellyfin-backup-retention-days"), out var days) ? days : 5;
+        _retentionDays = DatabaseBackups.ReadRetention(await Config.GetSettingAsync("jellyfin-backup-retention-days"));
         _recentLogs = OperationLogger.GetRecentLogs(10, Paths)
             .Where(l => l.Operation == "db-date-update")
             .ToList();
+
+        // A log without an end and no run going on: the app or the computer stopped in the middle.
+        if (OneRun.CurrentCount > 0 && _recentLogs.FirstOrDefault()?.Status == OperationLogStatus.InProgress)
+            _error = "The last update did not finish, so Jellyfin may still be stopped. If it is, start its container in Docker.";
     }
 
     private async Task RunUpdate()
+    {
+        if (!OneRun.Wait(0))
+        {
+            _error = "An update is already running. Wait until it has finished; Recent Operations shows its result.";
+            return;
+        }
+
+        try { await RunUpdateAsync(); }
+        finally { OneRun.Release(); }
+    }
+
+    /// <summary>What the page says when Jellyfin was stopped and does not start again.</summary>
+    private static string NotRunning(string containerId) =>
+        $"Jellyfin is NOT running: its container could not be started again. Start it in Docker, or with: docker start {containerId}";
+
+    private async Task RunUpdateAsync()
     {
         _running = true;
         _error = null;
@@ -246,7 +278,8 @@ else
             {
                 _steps[4].Status = StepStatus.Failed;
                 _steps[4].Detail = "docker start failed — the container did not start.";
-                logger.Fail("Failed to start container");
+                _error = NotRunning(containerId);
+                logger.Fail(NotRunning(containerId));
                 StateHasChanged();
             }
             else
@@ -258,7 +291,9 @@ else
                 _steps[4].Status = ready ? StepStatus.Completed : StepStatus.Failed;
                 _steps[4].Detail = ready
                     ? "Jellyfin is online."
-                    : "Container started, but Jellyfin did not report ready within 120s. The database update itself completed — check the container directly.";
+                    : _steps[3].Status == StepStatus.Completed
+                        ? "Container started, but Jellyfin did not report ready within 120s. The database update itself completed — check the container directly."
+                        : "Container started, but Jellyfin did not report ready within 120s. Check the container directly.";
                 if (ready) logger.Ok("Jellyfin startup complete");
                 else logger.Fail("Container started, but Jellyfin did not report ready within 120s");
                 StateHasChanged();
@@ -270,8 +305,10 @@ else
             StateHasChanged();
             await JellyfinService.CleanupOldBackupsAsync(logger);
             _steps[5].Status = StepStatus.Completed;
-            _steps[5].Detail = $"Database backups older than {_retentionDays} days and surplus card backups removed.";
-            logger.Ok("Old backups removed");
+            _steps[5].Detail = KeepsEveryBackup
+                ? $"No backups were removed: the retention setting is {_retentionDays} days."
+                : $"Database backups older than {_retentionDays} days, except the newest, and surplus card backups removed.";
+            logger.Ok("Backup cleanup finished");
             StateHasChanged();
 
             // Done — only mark complete if all steps passed
@@ -288,18 +325,27 @@ else
             _error = $"Unexpected error: {ex.Message}";
             var current = _steps.FirstOrDefault(s => s.Status == StepStatus.Running);
             if (current is not null) current.Status = StepStatus.Failed;
-            logger.Fail($"Unexpected error: {ex.Message}");
 
             // Attempt to restart container if it was stopped before the error
             if (containerId is not null && _steps[1].Status == StepStatus.Completed)
             {
-                try
+                var restarted = false;
+                try { restarted = await JellyfinService.StartContainerAsync(containerId); }
+                catch (Exception startError) { logger.Fail($"docker start: {startError.Message}"); }
+
+                if (restarted)
                 {
-                    await JellyfinService.StartContainerAsync(containerId);
                     logger.Ok("Container restarted after error recovery");
                 }
-                catch { /* best effort */ }
+                else
+                {
+                    _error += $" {NotRunning(containerId)}";
+                    logger.Fail(NotRunning(containerId));
+                }
             }
+
+            // Last, because the last line of a log is what says how the run ended.
+            logger.Fail($"Unexpected error: {ex.Message}");
 
             StateHasChanged();
         }

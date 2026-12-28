@@ -32,6 +32,7 @@ public class TracingPageTests : BunitContext, IDisposable
         env.SetupGet(e => e.WebRootPath).Returns(_webRoot);
 
         Services.AddSingleton(_svc.Object);
+        Services.AddSingleton(new Mock<IImageService>().Object);
         Services.AddSingleton(env.Object);
 
         // OnAfterRenderAsync probes for the File System Access API.
@@ -115,6 +116,21 @@ public class TracingPageTests : BunitContext, IDisposable
             .Single(b => b.TextContent.Contains("Open in svgedit"));
 
         Assert.True(svgeditBtn.HasAttribute("disabled"));
+    }
+
+    /// <summary>The bundled vtracer 0.6.4 stops with an error above 16.</summary>
+    [Fact]
+    public void FilterSpeckle_GoesNoHigherThanTheBundledVtracerTakes()
+    {
+        var cut = Render<Tracing>();
+        var field = cut.FindAll("input[type=number]")[0];
+        Assert.Equal("4", field.GetAttribute("value")); // Filter Speckle's default
+
+        field.Input("17");
+
+        field = cut.FindAll("input[type=number]")[0];
+        Assert.Equal("16", field.GetAttribute("value"));
+        Assert.Equal("16", field.GetAttribute("max"));
     }
 
     [Fact]

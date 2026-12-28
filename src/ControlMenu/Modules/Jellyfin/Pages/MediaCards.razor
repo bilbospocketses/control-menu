@@ -61,7 +61,7 @@ else
             <i class="bi bi-info-circle"></i>
             <div>
                 <p><strong>What this does:</strong> For each library you tick — backs up the current card, deletes it, asks Jellyfin to rebuild it, then waits until the new card actually exists before reporting success.</p>
-                <p><strong>Backups:</strong> every replaced card is saved to <code>media-cards</code> in the Jellyfin backup directory first. A library whose backup fails is skipped rather than left with no card. The newest three backups per library are kept and older ones are removed when a run finishes — by count, never by age, so the way back from a bad card is always there.</p>
+                <p><strong>Backups:</strong> every replaced card is saved to <code>media-cards</code> in the Jellyfin backup directory first. A library whose backup fails is skipped rather than left with no card. The newest three backups per library are kept and older ones are removed when a run finishes — by count, never by age, so the way back from a bad card is always there. <strong>Restore</strong> backs up the present card too before it replaces it.</p>
                 <p><strong>Duration:</strong> the card itself appears within seconds. But Jellyfin always walks the whole library behind a refresh — there is no way to ask it not to — and for a real media library that takes around ten minutes. Its refresh queue is serial, so if you tick several, each one waits for the previous library's walk before its own card is rebuilt, and its tile stays blank until then. Ticking one large library at a time is the calmer option.</p>
                 <p><strong>Hand-set tiles:</strong> Jellyfin generates cards for libraries and for the Movies, TV Shows and Playlists views. It has no generator for anything else — Live TV included — so those are listed but cannot be ticked: deleting one would leave the tile blank until you set a new image by hand.</p>
             </div>
@@ -263,26 +263,34 @@ else
         await LoadLibraries();
         await LoadJobs();
 
-        _pollTimer = new Timer(async _ =>
-        {
-            if (_disposed) return;
-            try
-            {
-                await InvokeAsync(async () =>
-                {
-                    if (_disposed) return;
-                    await LoadJobs();
-                    StateHasChanged();
-                });
-            }
-            catch (ObjectDisposedException) { }
-        }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        _pollTimer = new Timer(async _ => await PollAsync(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
 
         // Blazor does not dispose a circuit's components promptly when the host stops, so this
         // timer outlives shutdown and keeps resolving scoped services from a provider being torn
         // down. It kept querying for 28 seconds past "Application is shutting down" and delayed
         // exit by that much. Stop it the moment shutdown begins.
         _stoppingRegistration = Lifetime.ApplicationStopping.Register(StopPolling);
+    }
+
+    /// <summary>What the timer does. Its callback is async void, so an exception that leaves this method
+    /// ends the whole program, not just this page.</summary>
+    internal async Task PollAsync()
+    {
+        if (_disposed) return;
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                if (_disposed) return;
+                await LoadJobs();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Media card job poll failed");
+        }
     }
 
     private void StopPolling()
@@ -328,8 +336,12 @@ else
         try
         {
             var apiConfig = await Jellyfin.GetApiConfigAsync();
+            // The upload replaces the present card, which may be hand-made. If it cannot be saved,
+            // this throws and nothing is replaced.
+            var replaced = await Jellyfin.BackupLibraryCardAsync(target.Id, target.Name, apiConfig);
             await Jellyfin.RestoreLibraryCardAsync(target.Id, backupPath, apiConfig);
-            _restoreMessage = $"Restored the previous {target.Name} card.";
+            _restoreMessage = $"Restored the previous {target.Name} card."
+                + (replaced is null ? "" : " The card it replaced was backed up; Restore again to bring it back.");
             await LoadLibraries();
         }
         catch (Exception ex)
@@ -420,6 +432,10 @@ else
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Media card refresh failed for job {JobId}", jobId);
+                // The worker fails its own job; this is for an error before it runs. A job left
+                // queued would take away Start until the app is started again.
+                try { await JobService.FailUnfinishedJobAsync(jobId, ex.Message); }
+                catch (Exception failEx) { Logger.LogError(failEx, "Job {JobId} could not be marked as failed", jobId); }
             }
         });
 

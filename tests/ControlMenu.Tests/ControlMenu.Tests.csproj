@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <WindowsTests Condition="'$(WindowsTests)' == ''">$([MSBuild]::IsOSPlatform('Windows'))</WindowsTests>
   </PropertyGroup>
 
   <ItemGroup>
@@ -12,12 +13,18 @@
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="Microsoft.Extensions.Validation" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="Moq" />
     <PackageReference Include="SkiaSharp" />
     <PackageReference Include="xunit" />
-    <PackageReference Include="Xunit.SkippableFact" />
     <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <!-- SkiaSharp brings its native part for Windows and macOS along, not for Linux. Here and not in
+       the app, which is published for Windows only. -->
+  <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Linux'))">
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
   </ItemGroup>
 
   <ItemGroup>
@@ -30,6 +37,14 @@
 
   <ItemGroup>
     <None Include="Fixtures/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The app's ImageMagick policy, under the name magick looks for. See PictureTools. -->
+    <None Include="../../src/ControlMenu/Modules/Imaging/Resources/magick-policy.xml" Link="magick-config/policy.xml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Tests of what only Windows has lie in *.Windows.cs. Elsewhere they do not exist, so nothing has
+       to be skipped. To see here whether they still compile: dotnet build -p:WindowsTests=true -->
+  <ItemGroup Condition="'$(WindowsTests)' != 'true'">
+    <Compile Remove="**/*.Windows.cs" />
   </ItemGroup>
 
 </Project>

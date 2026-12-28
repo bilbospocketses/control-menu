@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <IsPackable>false</IsPackable>
+    <WindowsTests Condition="'$(WindowsTests)' == ''">$([MSBuild]::IsOSPlatform('Windows'))</WindowsTests>
     <RootNamespace>ControlMenu.Launcher.Tests</RootNamespace>
   </PropertyGroup>
 
@@ -17,6 +18,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\ControlMenuLauncher\ControlMenuLauncher.csproj" />
+  </ItemGroup>
+
+  <!-- Tests of what only Windows has lie in *.Windows.cs. Elsewhere they do not exist, so nothing has
+       to be skipped. To see here whether they still compile: dotnet build -p:WindowsTests=true -->
+  <ItemGroup Condition="'$(WindowsTests)' != 'true'">
+    <Compile Remove="**/*.Windows.cs" />
   </ItemGroup>
 
 </Project>

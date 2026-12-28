@@ -153,25 +153,33 @@ else
     {
         await LoadJobs();
 
-        _pollTimer = new Timer(async _ =>
-        {
-            if (_disposed) return;
-            try
-            {
-                await InvokeAsync(async () =>
-                {
-                    if (_disposed) return;
-                    await LoadJobs();
-                    StateHasChanged();
-                });
-            }
-            catch (ObjectDisposedException) { }
-        }, null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
+        _pollTimer = new Timer(async _ => await PollAsync(), null, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(5));
 
         // Blazor does not dispose a circuit's components promptly when the host stops, so this
         // timer outlives shutdown and keeps resolving scoped services from a provider being torn
         // down, delaying exit by however long it takes to notice. Stop it as shutdown begins.
         _stoppingRegistration = Lifetime.ApplicationStopping.Register(StopPolling);
+    }
+
+    /// <summary>What the timer does. Its callback is async void, so an exception that leaves this method
+    /// ends the whole program, not just this page.</summary>
+    internal async Task PollAsync()
+    {
+        if (_disposed) return;
+        try
+        {
+            await InvokeAsync(async () =>
+            {
+                if (_disposed) return;
+                await LoadJobs();
+                StateHasChanged();
+            });
+        }
+        catch (ObjectDisposedException) { }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Cast & Crew job poll failed");
+        }
     }
 
     private void StopPolling()
@@ -232,6 +240,10 @@ else
             catch (Exception ex)
             {
                 Logger.LogError(ex, "Cast & Crew worker failed for job {JobId}", jobId);
+                // The worker fails its own job; this is for an error before it runs. A job left
+                // queued would take away Start until the app is started again.
+                try { await JobService.FailUnfinishedJobAsync(jobId, ex.Message); }
+                catch (Exception failEx) { Logger.LogError(failEx, "Job {JobId} could not be marked as failed", jobId); }
             }
         });
 

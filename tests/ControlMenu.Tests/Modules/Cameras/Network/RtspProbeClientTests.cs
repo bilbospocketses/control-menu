@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ControlMenu.Modules.Cameras.Network;
 using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -85,6 +86,34 @@ public class RtspProbeClientTests
         Assert.False((await AsyncSignal.ArrivesAsync(describe)).Success);
     }
 
+    [Fact]
+    public async Task DescribeAsync_LogsAFailureWithoutTheAddress()
+    {
+        // Login and path are typed by the user.
+        var log = new ListLogger();
+        var sut = new RtspProbeClient(log, TimeProvider.System,
+            (_, _, _, _) => throw new SocketException((int)SocketError.ConnectionRefused));
+
+        var result = await sut.DescribeAsync(
+            "rtsp://the-user:the-login@camera.example:8554/the-path?key=the-query", Timeout.InfiniteTimeSpan, default);
+
+        Assert.False(result.Success);
+        var line = Assert.Single(log.Lines);
+        Assert.Contains("8554", line);
+        Assert.DoesNotContain("the-", line);
+        Assert.DoesNotContain("camera.example", line);
+    }
+
+    /// <summary>Keeps every line, with the text of its exception.</summary>
+    private sealed class ListLogger : ILogger<RtspProbeClient>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Add($"{formatter(state, exception)} {exception?.Message}");
+    }
+
     /// <summary>A connect to a host that drops SYNs: it never completes on its own, only when its
     /// token cancels. The returned task hands the test that token once the connect has begun.</summary>
     private static (Func<TcpClient, string, int, CancellationToken, ValueTask> Connect, Task<CancellationToken> Connecting)
@@ -130,6 +159,44 @@ public class RtspProbeClientTests
         {
             listener.Stop();
         }
+    }
+
+    [Fact]
+    public async Task DescribeAsync_KeepsTheQuery()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var request = "";
+        var serverTask = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            request = await ReadHeadersAsync(stream, default);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n"));
+        });
+
+        var result = await _sut.DescribeAsync(
+            $"rtsp://127.0.0.1:{port}/cam/realmonitor?channel=1&subtype=0", Timeout.InfiniteTimeSpan, default);
+        await serverTask;
+
+        Assert.StartsWith($"DESCRIBE rtsp://127.0.0.1:{port}/cam/realmonitor?channel=1&subtype=0 RTSP/1.0\r\n", request);
+        Assert.True(result.Success);
+    }
+
+    [Theory]
+    [InlineData("rtsp://192.168.1.50/stream1", 554)]
+    [InlineData("rtsp://192.168.1.50:8554/stream1", 8554)]
+    public void PortOf_Is554_WhenTheUrlNamesNone(string url, int expected) =>
+        Assert.Equal(expected, RtspProbeClient.PortOf(new Uri(url)));
+
+    [Fact]
+    public async Task DescribeAsync_Fails_WithoutThrowing_WhenTheUrlIsInvalid()
+    {
+        var result = await _sut.DescribeAsync("not a url", Timeout.InfiniteTimeSpan, default);
+
+        Assert.False(result.Success);
+        Assert.Equal(0, result.StatusCode);
     }
 
     [Fact]

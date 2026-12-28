@@ -87,15 +87,15 @@
                             @if (!isExternallyConfigured && dep.Status == DependencyStatus.UpdateAvailable && _hasInstallPath.Contains(dep.Name))
                             {
                                 <button class="btn btn-primary btn-sm" @onclick="() => StartUpdate(dep)"
-                                        disabled="@(_updatingId == dep.Id)">
-                                    @(_updatingId == dep.Id ? "Updating..." : "Update")
+                                        disabled="@_updating.Contains(dep.Id)">
+                                    @(_updating.Contains(dep.Id) ? "Updating..." : "Update")
                                 </button>
                             }
                             else if (!isExternallyConfigured && dep.InstalledVersion is null && DepManager.CanAutoInstall(dep.Name, dep.ModuleId))
                             {
                                 <button class="btn btn-primary btn-sm" @onclick="() => StartUpdate(dep)"
-                                        disabled="@(_updatingId == dep.Id)">
-                                    @(_updatingId == dep.Id ? "Installing..." : "Install")
+                                        disabled="@_updating.Contains(dep.Id)">
+                                    @(_updating.Contains(dep.Id) ? "Installing..." : "Install")
                                 </button>
                             }
                             <button class="btn btn-secondary btn-sm" @onclick="() => CheckOne(dep.Id)"
@@ -142,17 +142,38 @@
         <div class="modal-overlay">
             <div class="modal-dialog">
                 <h3>@_unverified.ConfirmTool @_unverified.ConfirmVersion could not be cryptographically verified</h3>
-                <p>
-                    The maintainer of <strong>@_unverified.ConfirmTool</strong> does not publish checksums or
-                    signatures for their releases, so this update cannot be cryptographically confirmed —
-                    only that it arrived over HTTPS from the expected source
-                    (<code>@_unverified.ConfirmHost</code>).
-                </p>
-                <p>
-                    Control Menu uses @_unverified.ConfirmTool because it is well-built, but you
-                    should be mindful: installing an update we cannot verify means trusting it as
-                    delivered. If you have any concern, verify the download yourself before accepting.
-                </p>
+                @if (_unverified.ConfirmMissingSigner is { } signer)
+                {
+                    <p>
+                        <strong>@_unverified.ConfirmTool</strong> is normally signed by
+                        <code>@signer</code>, but Control Menu found no signature in this download from
+                        <code>@_unverified.ConfirmHost</code>. On Windows, do not install it unless you
+                        know why.
+                    </p>
+                }
+                else if (_unverified.ConfirmChecksumPublished)
+                {
+                    <p>
+                        Control Menu could not find a checksum for this download in the maker's list. All that
+                        is known is that it arrived over HTTPS from the expected source
+                        (<code>@_unverified.ConfirmHost</code>). Cancel and try again later, or install it only
+                        if you trust it as delivered.
+                    </p>
+                }
+                else
+                {
+                    <p>
+                        The maintainer of <strong>@_unverified.ConfirmTool</strong> does not publish checksums or
+                        signatures for their releases, so this update cannot be cryptographically confirmed —
+                        only that it arrived over HTTPS from the expected source
+                        (<code>@_unverified.ConfirmHost</code>).
+                    </p>
+                    <p>
+                        Control Menu uses @_unverified.ConfirmTool because it is well-built, but you
+                        should be mindful: installing an update we cannot verify means trusting it as
+                        delivered. If you have any concern, verify the download yourself before accepting.
+                    </p>
+                }
                 <div class="modal-actions">
                     <button class="btn btn-secondary" @onclick="() => _unverified = null">Cancel</button>
                     <button class="btn btn-primary" @onclick="ConfirmUnverified">Install anyway</button>
@@ -179,11 +200,13 @@
     private Dictionary<string, string> _installPaths = new();
     private bool _checkingAll;
     private Guid? _checkingId;
-    private Guid? _updatingId;
+    private readonly HashSet<Guid> _updating = [];
     private bool _showUpdateDialog;
     private AssetMatch? _resolvedAsset;
     private Guid _updateTargetId;
     private UpdateResult? _unverified;
+    // What the question is about. The fields above may belong to another tool by the time it is answered.
+    private (Guid Id, AssetMatch Asset) _unverifiedTarget;
     private int _updatableCount;
     private bool _updatingAll;
     private int _updateProgress;
@@ -236,11 +259,14 @@
 
         var results = await DepManager.CheckAllAsync();
         var updates = results.Count(r => r.Status == DependencyStatus.UpdateAvailable);
+        var failed = results.Count(r => r.Status == DependencyStatus.CheckFailed && !IsExternallyConfigured(r.Name));
 
         _checkingAll = false;
-        ShowSaveMessage(updates > 0
-            ? $"{updates} update(s) available"
-            : "All dependencies up to date");
+        ShowSaveMessage(
+            failed > 0 ? $"{updates} update(s) available, {failed} check(s) failed"
+                : updates > 0 ? $"{updates} update(s) available"
+                : "All dependencies up to date",
+            isError: failed > 0);
 
         await LoadDependencies();
     }
@@ -263,9 +289,11 @@
         _resolvedAsset = null;
         StateHasChanged();
 
-        _resolvedAsset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
+        var asset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
+        if (_updateTargetId != dep.Id) return; // the window belongs to another tool by now
 
-        if (_resolvedAsset is null)
+        _resolvedAsset = asset;
+        if (asset is null)
         {
             _showUpdateDialog = false;
             Notice.Show($"Could not resolve download for {dep.Name}", "alert-danger", dismissMs: 10000);
@@ -276,21 +304,36 @@
 
     private async Task ConfirmDownload()
     {
+        if (!_showUpdateDialog) return; // a second click, sent before the window was gone
         _showUpdateDialog = false;
-        _updatingId = _updateTargetId;
+        await Install(_updateTargetId, _resolvedAsset!, allowUnverified: false);
+    }
+
+    /// <summary>While this waits, another tool can be chosen: nothing here reads the window's fields.</summary>
+    private async Task Install(Guid id, AssetMatch asset, bool allowUnverified)
+    {
+        _updating.Add(id);
         StateHasChanged();
 
-        var result = await DepManager.DownloadAndInstallAsync(_updateTargetId, _resolvedAsset!);
+        var result = await DepManager.DownloadAndInstallAsync(id, asset, allowUnverified);
+        _updating.Remove(id);
 
-        if (result.Outcome == UpdateOutcome.NeedsUnverifiedConfirmation)
+        if (result.Outcome == UpdateOutcome.NeedsUnverifiedConfirmation && !allowUnverified)
         {
-            _unverified = result;
-            _updatingId = null;
+            if (_unverified is null)
+            {
+                _unverified = result;
+                _unverifiedTarget = (id, asset);
+            }
+            else
+            {
+                // A question that changes under the mouse could get the answer to the one before it.
+                ShowSaveMessage($"{result.ConfirmTool} needs your confirmation: update it by itself.", isError: true);
+            }
             StateHasChanged();
             return;
         }
 
-        _updatingId = null;
         ShowSaveMessage(
             result.Success ? $"Updated to version {result.NewVersion}" : $"Update failed: {result.ErrorMessage}",
             !result.Success);
@@ -306,29 +349,12 @@
 
     private async Task ConfirmUnverified()
     {
-        var target = _unverified!;
+        if (_unverified is null) return; // a second click, as above
         _unverified = null;
-        _updatingId = _updateTargetId;
-        StateHasChanged();
 
-        // Reuse the already-resolved asset from ConfirmDownload — do NOT re-resolve.
-        // Re-resolving risks installing a different (potentially newer) asset than the one
-        // shown in the dialog the user just accepted.
-        if (_resolvedAsset is null)
-        {
-            _updatingId = null;
-            ShowSaveMessage($"Could not resolve download for {target.ConfirmTool}", isError: true);
-            return;
-        }
-
-        var result = await DepManager.DownloadAndInstallAsync(_updateTargetId, _resolvedAsset!, allowUnverified: true);
-
-        _updatingId = null;
-        ShowSaveMessage(
-            result.Success ? $"Updated to version {result.NewVersion}" : $"Update failed: {result.ErrorMessage}",
-            !result.Success);
-
-        await LoadDependencies();
+        // The file that was asked about — do NOT resolve it again: that could give a different
+        // (potentially newer) one than the one the user just accepted.
+        await Install(_unverifiedTarget.Id, _unverifiedTarget.Asset, allowUnverified: true);
     }
 
     private async Task UpdateAll()
@@ -346,6 +372,7 @@
 
         int succeeded = 0;
         int failed = 0;
+        var skipped = new List<string>();
 
         foreach (var dep in toUpdate)
         {
@@ -364,6 +391,7 @@
             {
                 // Cannot verify this dep automatically — skip it so the user
                 // can update it individually and accept the Tier-4 dialog.
+                skipped.Add(dep.Name);
                 continue;
             }
             if (result.Success)
@@ -374,6 +402,16 @@
 
         _updatingAll = false;
         await LoadDependencies();
+
+        if (skipped.Count > 0)
+        {
+            var names = skipped.Count == 1 ? skipped[0] : $"{string.Join(", ", skipped[..^1])} and {skipped[^1]}";
+            ShowSaveMessage(
+                $"Updated {succeeded}{(failed > 0 ? $", failed {failed}" : "")}. {names} "
+                    + (skipped.Count == 1 ? "needs your confirmation: update it by itself." : "need your confirmation: update them one by one."),
+                isError: failed > 0 || succeeded == 0);
+            return;
+        }
 
         ShowSaveMessage(
             failed == 0

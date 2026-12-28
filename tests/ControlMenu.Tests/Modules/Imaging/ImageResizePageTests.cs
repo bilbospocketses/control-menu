@@ -1,7 +1,7 @@
 using Bunit;
+using ControlMenu.Common.Paths;
 using ControlMenu.Modules.Imaging.Pages;
 using ControlMenu.Modules.Imaging.Services;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
@@ -18,7 +18,7 @@ public class ImageResizePageTests : BunitContext
     public ImageResizePageTests()
     {
         Services.AddSingleton(new Mock<IImageService>().Object);
-        Services.AddSingleton<IWebHostEnvironment>(new Mock<IWebHostEnvironment>().Object);
+        Services.AddSingleton(new Mock<IDataPathResolver>().Object);
 
         JSInterop.Mode = JSRuntimeMode.Loose;
         JSInterop.Setup<bool>("hasFileSystemAccess", _ => true).SetResult(false);

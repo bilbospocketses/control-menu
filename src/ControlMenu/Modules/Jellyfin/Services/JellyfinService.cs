@@ -29,31 +29,46 @@ public class JellyfinService : IJellyfinService
 
         var result = ComposeParser.Parse(composePath);
 
+        // A file that cannot be used changes nothing.
+        if (result.ErrorMessage is null) await StoreAsync(result);
+        return result;
+    }
+
+    private async Task StoreAsync(ComposeParseResult result)
+    {
+        // Without a name in this file, a stored one came from another file, and its container is
+        // the one that would be stopped.
         if (result.ContainerName is not null)
             await _config.SetSettingAsync("jellyfin-container-name", result.ContainerName);
+        else
+            await _config.DeleteSettingAsync("jellyfin-container-name");
         if (result.DbPath is not null)
             await _config.SetSettingAsync("jellyfin-db-path", result.DbPath);
-
-        return result;
     }
 
     public async Task<string?> GetContainerIdAsync(CancellationToken ct = default)
     {
         var containerName = await _config.GetSettingAsync("jellyfin-container-name") ?? "jellyfin";
-        var result = await _executor.ExecuteAsync("docker", $"ps -a --filter name=^/{containerName}$ --format {{{{.ID}}}}", null, ct);
-        var id = result.StandardOutput.Trim();
-        return string.IsNullOrEmpty(id) ? null : id;
+        // An earlier version stored whatever stood in the compose file.
+        if (!ComposeParser.IsValidContainerName(containerName)) return null;
+
+        // The filter is a pattern: of the characters a name can have, only the dot means more.
+        var result = await _executor.ExecuteAsync("docker",
+            ["ps", "-a", "--filter", $"name=^/{containerName.Replace(".", @"\.")}$", "--format", "{{.ID}}"], null, ct);
+        var ids = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // The caller stops what this returns, so anything but exactly one container is no answer.
+        return ids.Length == 1 ? ids[0] : null;
     }
 
     public async Task<bool> StopContainerAsync(string containerId, CancellationToken ct = default)
     {
-        var result = await _executor.ExecuteAsync("docker", $"stop -t=15 {containerId}", null, ct);
+        var result = await _executor.ExecuteAsync("docker", ["stop", "-t=15", containerId], null, ct);
         return result.ExitCode == 0;
     }
 
     public async Task<bool> StartContainerAsync(string containerId, CancellationToken ct = default)
     {
-        var result = await _executor.ExecuteAsync("docker", $"start {containerId}", null, ct);
+        var result = await _executor.ExecuteAsync("docker", ["start", containerId], null, ct);
         return result.ExitCode == 0;
     }
 
@@ -108,7 +123,7 @@ public class JellyfinService : IJellyfinService
     private async Task<DateTimeOffset?> GetContainerStartedAtAsync(string containerId, CancellationToken ct)
     {
         var result = await _executor.ExecuteAsync(
-            "docker", $"inspect -f {{{{.State.StartedAt}}}} {containerId}", null, ct);
+            "docker", ["inspect", "-f", "{{.State.StartedAt}}", containerId], null, ct);
         return result.ExitCode == 0 && TryParseTimestamp(result.StandardOutput.Trim(), out var started)
             ? started
             : null;
@@ -119,7 +134,7 @@ public class JellyfinService : IJellyfinService
     {
         var result = await _executor.ExecuteAsync(
             "docker",
-            $"inspect -f {{{{if .State.Health}}}}{{{{.State.Health.Status}}}}{{{{else}}}}none{{{{end}}}} {containerId}",
+            ["inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", containerId],
             null, ct);
         return result.ExitCode == 0
             && result.StandardOutput.Trim().Equals("healthy", StringComparison.OrdinalIgnoreCase);
@@ -128,7 +143,7 @@ public class JellyfinService : IJellyfinService
     /// <summary>Looks for the startup marker in recent logs, ignoring anything older than this start.</summary>
     private async Task<bool> LogsReportStartupAsync(string containerId, DateTimeOffset? startedAt, CancellationToken ct)
     {
-        var result = await _executor.ExecuteAsync("docker", $"logs -t --tail 200 {containerId}", null, ct);
+        var result = await _executor.ExecuteAsync("docker", ["logs", "-t", "--tail", "200", containerId], null, ct);
 
         var combined = result.StandardOutput + Environment.NewLine + result.StandardError;
         foreach (var line in combined.Split('\r', '\n'))
@@ -164,7 +179,21 @@ public class JellyfinService : IJellyfinService
     {
         var problems = new List<string>();
 
-        var dbPath = await _config.GetSettingAsync("jellyfin-db-path");
+        // The compose file is read anew, because what is stored may come from an earlier version
+        // that could take another service's container for Jellyfin, or from before a change to the
+        // file. It is stored only at the end, when nothing else is in the way.
+        var composePath = await _config.GetSettingAsync("jellyfin-compose-path");
+        var compose = string.IsNullOrWhiteSpace(composePath) ? null : ComposeParser.Parse(composePath);
+        if (compose?.ErrorMessage is not null)
+            problems.Add($"{compose.ErrorMessage.TrimEnd('.')}. Correct the compose file, or make a copy that holds only your Jellyfin "
+                + "service, with its container_name and its \"- /host/folder:/config\" volume, and enter the copy in Settings → Jellyfin.");
+        else if ((compose is null ? await _config.GetSettingAsync("jellyfin-container-name") : compose.ContainerName) is null
+            && await ListContainersLikeJellyfinAsync(ct) is not ["jellyfin"] and var found)
+            problems.Add("The compose file does not say what the Jellyfin container is called, and "
+                + (found.Length == 0 ? "docker lists none with \"jellyfin\" in its name." : $"docker lists {string.Join(", ", found)}.")
+                + " Add a container_name to the Jellyfin service.");
+
+        var dbPath = compose?.DbPath ?? await _config.GetSettingAsync("jellyfin-db-path");
         if (string.IsNullOrWhiteSpace(dbPath))
             problems.Add("The Jellyfin database path is not set (Settings → Jellyfin).");
         else if (!File.Exists(dbPath))
@@ -180,6 +209,10 @@ public class JellyfinService : IJellyfinService
         {
             problems.Add("sqlite3 is not installed (Settings → Dependencies).");
         }
+        catch (ForeignToolFileException ex)
+        {
+            problems.Add(ex.Message);
+        }
 
         var backupDir = await _directoryResolver.GetBackupDirectoryAsync();
         try
@@ -194,7 +227,16 @@ public class JellyfinService : IJellyfinService
             problems.Add($"The backup folder {backupDir} cannot be written: {ex.Message}");
         }
 
+        if (problems.Count == 0 && compose is not null) await StoreAsync(compose);
         return problems;
+    }
+
+    /// <summary>The names of all containers with "jellyfin" in them, running or not.</summary>
+    private async Task<string[]> ListContainersLikeJellyfinAsync(CancellationToken ct)
+    {
+        var result = await _executor.ExecuteAsync("docker",
+            ["ps", "-a", "--filter", "name=jellyfin", "--format", "{{.Names}}"], null, ct);
+        return result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     public async Task<string?> BackupDatabaseAsync(OperationLogger? logger = null, CancellationToken ct = default)
@@ -214,19 +256,20 @@ public class JellyfinService : IJellyfinService
             logger?.Fail($"Database file not found: {dbPath}");
             return null;
         }
-        var timestamp = DateTime.UtcNow.ToString("yyyyMMdd_HHmmss");
-        var backupFileName = $"jellyfin_{timestamp}.db";
-        var backupPath = Path.Combine(backupDir, backupFileName);
 
+        string PathAt(DateTimeOffset time) => Path.Combine(backupDir, $"jellyfin_{time:yyyyMMdd_HHmmss}.db");
+        var now = DateTimeOffset.UtcNow;
+        var partial = PartialBackup.For(PathAt(now));
         try
         {
-            BackupWithSqlite(dbPath, backupPath);
-            logger?.Ok($"Backup saved: {backupFileName}");
+            BackupWithSqlite(dbPath, partial);
+            var backupPath = PartialBackup.Finish(partial, now, PathAt);
+            logger?.Ok($"Backup saved: {Path.GetFileName(backupPath)}");
             return backupPath;
         }
         catch (Exception ex)
         {
-            try { File.Delete(backupPath); } catch (IOException) { }
+            PartialBackup.Discard(partial);
             logger?.Fail($"Backup failed: {ex.Message}");
             return null;
         }
@@ -238,7 +281,7 @@ public class JellyfinService : IJellyfinService
     /// in time, leaving recent writes in <c>jellyfin.db-wal</c>. A copy of the main file alone then
     /// silently lacks them, while the SQL step runs against the WAL-replayed database -- so the
     /// backup no longer matches what was modified. The backup API reads through the WAL and writes
-    /// one self-contained file, which also keeps retention's <c>*.db</c> glob complete.
+    /// one self-contained file, with no sidecar for the cleanup to miss.
     /// </summary>
     /// <remarks>
     /// The source opens read-write, not read-only: a read-only open of a WAL database fails when
@@ -307,11 +350,24 @@ public class JellyfinService : IJellyfinService
         if (!Directory.Exists(backupDir)) return;
 
         var retentionStr = await _config.GetSettingAsync("jellyfin-backup-retention-days");
-        var retentionDays = int.TryParse(retentionStr, out var d) ? d : 5;
+        var retentionDays = DatabaseBackups.ReadRetention(retentionStr);
+        if (DatabaseBackups.KeepsEverything(retentionDays))
+        {
+            logger?.Ok($"No backups removed: the retention setting is {retentionDays} days");
+            return;
+        }
+
+        PartialBackup.ClearAbandoned(backupDir);
         var cutoff = DateTime.UtcNow.AddDays(-retentionDays);
         var removed = 0;
 
-        foreach (var file in Directory.GetFiles(backupDir, "*.db"))
+        // The newest stays whatever its age. This also runs after a card refresh, and after an
+        // update whose own backup failed, when the newest may be the only one there is. The newest
+        // by file date stays as well: a clock that was wrong once can stamp a name years ahead. It
+        // dates the file ahead too, so a date in the future does not count.
+        var backups = DatabaseBackups.FindIn(backupDir);
+        var newestByDate = backups.Where(f => File.GetLastWriteTimeUtc(f) <= DateTime.UtcNow).MaxBy(File.GetLastWriteTimeUtc);
+        foreach (var file in backups.Skip(1).Where(f => f != newestByDate))
         {
             if (File.GetLastWriteTimeUtc(file) < cutoff)
             {
@@ -325,16 +381,17 @@ public class JellyfinService : IJellyfinService
         // Card backups are pruned by count, never by age. The newest is the only route back from
         // a bad regeneration and a library regenerated once a year must still have it; the older
         // ones exist in case the newest is itself a bad card. Before this they were invisible to
-        // retention -- the glob above is *.db at the root -- and accumulated forever.
+        // retention, which looked only at the databases in the root, and accumulated forever.
         var cardsDir = Path.Combine(backupDir, IJellyfinDirectoryResolver.MediaCardsFolder);
         if (!Directory.Exists(cardsDir)) return;
 
+        PartialBackup.ClearAbandoned(cardsDir);
         var removedCards = 0;
         var byLibrary = new DirectoryInfo(cardsDir).GetFiles()
             .GroupBy(f => CardBackupLibraryKey(f.Name), StringComparer.OrdinalIgnoreCase);
         foreach (var library in byLibrary)
         {
-            foreach (var stale in library.OrderByDescending(f => f.LastWriteTimeUtc).Skip(CardBackupsKeptPerLibrary))
+            foreach (var stale in NewestFirst(library.Where(f => !IsDatedAhead(f))).Skip(CardBackupsKeptPerLibrary))
             {
                 stale.Delete();
                 removedCards++;
@@ -343,6 +400,16 @@ public class JellyfinService : IJellyfinService
 
         logger?.Ok($"Removed {removedCards} card backup(s) beyond the newest {CardBackupsKeptPerLibrary} per library");
     }
+
+    /// <summary>By file date, and by the stamp in the name when two were written in the same tick
+    /// of the file system's clock. What is dated ahead comes last.</summary>
+    private static IEnumerable<FileInfo> NewestFirst(IEnumerable<FileInfo> cardBackups) =>
+        cardBackups.OrderBy(IsDatedAhead).ThenByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal);
+
+    /// <summary>Written while a clock was wrong. Counted as the newest, such a card would push out
+    /// good ones for years, so it is kept but not counted. The hour is for a network drive whose
+    /// clock is a little ahead of this one.</summary>
+    private static bool IsDatedAhead(FileInfo file) => file.LastWriteTimeUtc > DateTime.UtcNow.AddHours(1);
 
     /// <summary>How many card backups retention keeps for each library.</summary>
     public const int CardBackupsKeptPerLibrary = 3;
@@ -522,15 +589,25 @@ public class JellyfinService : IJellyfinService
     {
         var client = CreateApiClient(apiConfig);
         using var response = await client.GetAsync(CardUrl(apiConfig, libraryId), ct);
-        if (!response.IsSuccessStatusCode) return null;
+
+        // Null tells the caller there is no card, and it then deletes whatever is there. Only a 404
+        // means that. Jellyfin answers it both for a tile without an image and for one whose image
+        // file is gone from disk (ExceptionMiddleware maps FileNotFoundException to 404), so a
+        // broken tile can still be rebuilt.
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        response.EnsureSuccessStatusCode();
+
+        var mediaType = response.Content.Headers.ContentType?.MediaType;
+        if (mediaType?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true)
+            throw new InvalidDataException($"The server answered with {mediaType ?? "an unnamed type"} instead of an image");
 
         var bytes = await response.Content.ReadAsByteArrayAsync(ct);
-        if (bytes.Length == 0) return null;
+        if (bytes.Length == 0) throw new InvalidDataException("The server answered with an empty image");
 
         var backupDir = Path.Combine(await _directoryResolver.GetBackupDirectoryAsync(), IJellyfinDirectoryResolver.MediaCardsFolder);
         Directory.CreateDirectory(backupDir);
 
-        var extension = response.Content.Headers.ContentType?.MediaType switch
+        var extension = mediaType switch
         {
             "image/png" => ".png",
             "image/jpeg" => ".jpg",
@@ -538,14 +615,28 @@ public class JellyfinService : IJellyfinService
             _ => ".img"
         };
 
-        var fileName = $"{SanitiseForFileName(libraryName)}-{DateTimeOffset.Now:yyyyMMdd-HHmmss}{extension}";
-        var path = Path.Combine(backupDir, fileName);
-        await File.WriteAllBytesAsync(path, bytes, ct);
-        return path;
+        string PathAt(DateTimeOffset time) =>
+            Path.Combine(backupDir, $"{SanitizeForFileName(libraryName)}-{time:yyyyMMdd-HHmmss}{extension}");
+        var now = DateTimeOffset.Now;
+        var partial = PartialBackup.For(PathAt(now));
+        try
+        {
+            await using (var file = new FileStream(partial, FileMode.CreateNew, FileAccess.Write))
+            {
+                await file.WriteAsync(bytes, ct);
+                file.Flush(flushToDisk: true);
+            }
+            return PartialBackup.Finish(partial, now, PathAt);
+        }
+        catch
+        {
+            PartialBackup.Discard(partial);
+            throw;
+        }
     }
 
     /// <summary>A library name is server-supplied text, so it never becomes a path component.</summary>
-    private static string SanitiseForFileName(string name)
+    private static string SanitizeForFileName(string name)
     {
         var invalid = Path.GetInvalidFileNameChars();
         var cleaned = string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c)).Trim();
@@ -607,8 +698,19 @@ public class JellyfinService : IJellyfinService
         var client = CreateApiClient(apiConfig);
         using var content = new StringContent(Convert.ToBase64String(bytes));
         content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mimeType);
-        using var response = await client.PostAsync(CardUrl(apiConfig, libraryId), content, ct);
-        response.EnsureSuccessStatusCode();
+        try
+        {
+            using var response = await client.PostAsync(CardUrl(apiConfig, libraryId), content, ct);
+            response.EnsureSuccessStatusCode();
+        }
+        catch
+        {
+            // The page backs up the present card before it restores, which makes that copy the
+            // newest. Put the wanted one back in front, so a retry restores it and the cleanup
+            // does not count it as the oldest.
+            try { File.SetLastWriteTimeUtc(backupPath, DateTime.UtcNow); } catch { /* the upload error matters more */ }
+            throw;
+        }
     }
 
     public async Task<string?> FindLatestCardBackupAsync(string libraryName)
@@ -616,11 +718,12 @@ public class JellyfinService : IJellyfinService
         var directory = Path.Combine(await _directoryResolver.GetBackupDirectoryAsync(), IJellyfinDirectoryResolver.MediaCardsFolder);
         if (!Directory.Exists(directory)) return null;
 
-        // Backups are named "<sanitised library>-yyyyMMdd-HHmmss.<ext>".
-        var prefix = SanitiseForFileName(libraryName) + "-";
-        return new DirectoryInfo(directory).GetFiles()
-            .Where(f => f.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(f => f.LastWriteTimeUtc)
+        // The whole name in front of the time stamp has to match: "Movies-" also starts the
+        // backups of a library called "Movies-4K".
+        var library = SanitizeForFileName(libraryName);
+        return NewestFirst(new DirectoryInfo(directory).GetFiles()
+            .Where(f => CardBackupStamp.IsMatch(Path.GetFileNameWithoutExtension(f.Name))
+                && string.Equals(CardBackupLibraryKey(f.Name), library, StringComparison.OrdinalIgnoreCase)))
             .Select(f => f.FullName)
             .FirstOrDefault();
     }

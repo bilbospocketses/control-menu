@@ -12,6 +12,8 @@
 . "$PSScriptRoot\_Fetcher.ps1"
 
 # ---- Pinned constants (bump together) --------------------------------------
+# With another version here, a copy of the old one that an earlier first start left half done looks like
+# an update to SeedHydrator, and stays as it is.
 $Version = '1.16'
 $Url     = "https://potrace.sourceforge.net/download/1.16/potrace-1.16.win64.zip"
 $Sha256  = '63699f9885b5ed053977fd94452a7bdbb77ee62b77bf28a3f17b2f14b9b9c65d'

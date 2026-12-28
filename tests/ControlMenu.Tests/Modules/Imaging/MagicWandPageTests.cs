@@ -1,12 +1,11 @@
 using Bunit;
+using ControlMenu.Common.Paths;
 using ControlMenu.Modules.Imaging.Pages;
 using ControlMenu.Modules.Imaging.Services;
 using ControlMenu.Modules.Imaging.Services.Options;
 using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
-using SkiaSharp;
 using ControlMenu.Tests.TestHelpers;
 
 // FilePickerResult lives in ControlMenu.Modules.Imaging.Pages (imported above).
@@ -22,20 +21,17 @@ namespace ControlMenu.Tests.Modules.Imaging;
 public class MagicWandPageTests : BunitContext, IDisposable
 {
     private readonly Mock<IImageService> _svc = new();
-    private readonly string _webRoot;
+    private readonly string _root;
 
     public MagicWandPageTests()
     {
-        // The page writes a temp web-copy of the source under WebRootPath when a source loads, so
-        // we point WebRootPath at a real throwaway directory.
-        _webRoot = Path.Combine(Path.GetTempPath(), "cm-wand-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_webRoot);
-
-        var env = new Mock<IWebHostEnvironment>();
-        env.SetupGet(e => e.WebRootPath).Returns(_webRoot);
+        // The page writes a temp web-copy of the source in the data folder when a source loads, so
+        // we point that at a real throwaway directory.
+        _root = Path.Combine(Path.GetTempPath(), "cm-wand-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_root);
 
         Services.AddSingleton(_svc.Object);
-        Services.AddSingleton(env.Object);
+        Services.AddSingleton<IDataPathResolver>(new TestPathResolver(_root));
 
         // OnAfterRenderAsync probes for the File System Access API. Loose mode lets unconfigured
         // calls (e.g. getElementRect) no-op rather than throw.
@@ -46,13 +42,16 @@ public class MagicWandPageTests : BunitContext, IDisposable
     /// <summary>A tiny real PNG so the page's decode/info path has valid bytes to work with.</summary>
     private static (string Base64, byte[] Bytes) TinyPng(int w = 16, int h = 16)
     {
-        var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var bmp = new SKBitmap(info);
-        bmp.Erase(SKColors.White);
-        using var image = SKImage.FromBitmap(bmp);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        var bytes = data.ToArray();
+        var bytes = TestImages.CreatePng(w, h, (_, _) => TestImages.Color.White);
         return (Convert.ToBase64String(bytes), bytes);
+    }
+
+    /// <summary>Waits until the stage shows another picture. An error of the page ends the wait and is named.</summary>
+    private static void WaitForNewPicture(IRenderedComponent<MagicWand> cut, string? before)
+    {
+        cut.WaitForStateOrHung(() => cut.Find("img.wand-image").GetAttribute("src") != before
+            || cut.FindAll(".error-panel").Count > 0);
+        Assert.Empty(cut.FindAll(".error-panel").Select(e => e.TextContent.Trim()));
     }
 
     [Fact]
@@ -125,7 +124,7 @@ public class MagicWandPageTests : BunitContext, IDisposable
         var sourceSrc = cut.Find("img.wand-image").GetAttribute("src");
         // Click a pixel → seeds → fires the live flood-fill preview.
         cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 5, OffsetY = 5 });
-        cut.WaitForStateOrHung(() => cut.Find("img.wand-image").GetAttribute("src") != sourceSrc);
+        WaitForNewPicture(cut, sourceSrc);
 
         var previewSrc = cut.Find("img.wand-image").GetAttribute("src")!;
         // The preview must be served off the circuit via a /temp web-copy, not a full base64 data: URL.
@@ -181,17 +180,17 @@ public class MagicWandPageTests : BunitContext, IDisposable
         cut.Find("button.btn-secondary").Click();
         cut.WaitForStateOrHung(() => cut.FindAll("img.wand-image").Count > 0);
 
-        var tempDir = Path.Combine(_webRoot, "temp");
+        var tempDir = Path.Combine(_root, "temp", "web");
 
         // First seed → first live preview.
         var src0 = cut.Find("img.wand-image").GetAttribute("src");
         cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 5, OffsetY = 5 });
-        cut.WaitForStateOrHung(() => cut.Find("img.wand-image").GetAttribute("src") != src0);
+        WaitForNewPicture(cut, src0);
 
         // Second seed → second preview. The prior preview copy must be replaced, not accumulated.
         var src1 = cut.Find("img.wand-image").GetAttribute("src");
         cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 6, OffsetY = 6 });
-        cut.WaitForStateOrHung(() => cut.Find("img.wand-image").GetAttribute("src") != src1);
+        WaitForNewPicture(cut, src1);
 
         // Exactly the source web-copy + one preview copy remain (would be 3 if previews accumulated).
         cut.WaitForAssertionOrHung(
@@ -205,7 +204,7 @@ public class MagicWandPageTests : BunitContext, IDisposable
 
     public new void Dispose()
     {
-        try { if (Directory.Exists(_webRoot)) Directory.Delete(_webRoot, recursive: true); } catch { }
+        try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); } catch { }
         base.Dispose();
     }
 }

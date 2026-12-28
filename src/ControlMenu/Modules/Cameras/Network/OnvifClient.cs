@@ -9,6 +9,9 @@ namespace ControlMenu.Modules.Cameras.Network;
 
 public class OnvifClient : IOnvifClient
 {
+    /// <summary>The named client that does not follow redirects (ServiceCollectionExtensions).</summary>
+    internal const string HttpClientName = "onvif";
+
     private static readonly XNamespace SoapNs = "http://www.w3.org/2003/05/soap-envelope";
     private static readonly XNamespace WsseNs = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd";
     private static readonly XNamespace WsuNs = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd";
@@ -60,8 +63,26 @@ public class OnvifClient : IOnvifClient
             new XElement(TrtNs + "ProfileToken", profileToken));
         var envelope = BuildEnvelope(username, password, body);
         var doc = await PostAsync(serviceUrl, envelope, ct);
-        return doc.Descendants(TtNs + "Uri").FirstOrDefault()?.Value
+        var streamUri = doc.Descendants(TtNs + "Uri").FirstOrDefault()?.Value
             ?? throw new OnvifSoapFaultException("Stream URI missing in response");
+        return ResolveTrustedStreamUri(serviceUrl, streamUri);
+    }
+
+    /// <summary>
+    /// The device names its own stream address, and the camera login is later sent there. So only
+    /// rtsp/rtsps is accepted, and the host is replaced by the one we are talking to, as
+    /// <see cref="OnvifDiscoveryClient.ResolveTrustedServiceUrl"/> does for the service URL. Port,
+    /// path and query are kept.
+    /// </summary>
+    private static string ResolveTrustedStreamUri(string serviceUrl, string streamUri)
+    {
+        if (!Uri.TryCreate(streamUri, UriKind.Absolute, out var uri))
+            throw new OnvifSoapFaultException("The stream address this camera offers is not valid");
+        if (uri.Scheme is not ("rtsp" or "rtsps"))
+            throw new OnvifSoapFaultException(
+                $"This camera offers a stream address of type '{uri.Scheme}'; only rtsp and rtsps are supported");
+
+        return new UriBuilder(uri) { Host = new Uri(serviceUrl).Host }.Uri.AbsoluteUri;
     }
 
     private static XDocument BuildEnvelope(string username, string password, XElement body)
@@ -98,13 +119,16 @@ public class OnvifClient : IOnvifClient
 
     private async Task<XDocument> PostAsync(string serviceUrl, XDocument envelope, CancellationToken ct)
     {
-        var http = _httpFactory.CreateClient();
+        var http = _httpFactory.CreateClient(HttpClientName);
         var content = new StringContent(envelope.ToString(SaveOptions.DisableFormatting), Encoding.UTF8, "application/soap+xml");
         using var response = await http.PostAsync(serviceUrl, content, ct);
         var body = await response.Content.ReadAsStringAsync(ct);
 
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             throw new OnvifAuthenticationException($"HTTP 401 from {serviceUrl}");
+        if ((int)response.StatusCode is >= 300 and < 400)
+            throw new OnvifSoapFaultException(
+                $"The camera answered with a redirect (HTTP {(int)response.StatusCode}), which is not followed");
 
         XDocument doc;
         try { doc = SafeXml.Parse(body); }

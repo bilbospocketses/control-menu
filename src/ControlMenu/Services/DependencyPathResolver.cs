@@ -6,12 +6,16 @@ public class DependencyPathResolver : IDependencyPathResolver
 {
     private readonly IReadOnlyList<IToolModule> _modules;
     private readonly IConfigurationService _config;
+    private readonly ForeignToolFiles _foreignFiles;
 
-    public DependencyPathResolver(IReadOnlyList<IToolModule> modules, IConfigurationService config)
+    public DependencyPathResolver(IReadOnlyList<IToolModule> modules, IConfigurationService config, ForeignToolFiles foreignFiles)
     {
         _modules = modules;
         _config = config;
+        _foreignFiles = foreignFiles;
     }
+
+    public ForeignToolFileException? Refusal(string name, string toolDir) => _foreignFiles.Refusal(name, toolDir);
 
     public async Task<string> ResolveAsync(string moduleId, string name, CancellationToken cancellationToken = default)
     {
@@ -35,6 +39,14 @@ public class DependencyPathResolver : IDependencyPathResolver
         var exePath = Path.Combine(installDir, exeName);
         if (!File.Exists(exePath))
             throw new DependencyNotInstalledException(moduleId, name, exePath);
+
+        if (Refusal(name, installDir) is { } refusal) throw refusal;
+
+        // Set right at the start; if that failed, the tool does not run.
+        if (OwnToolFiles.IsAppFolder(dep, installDir) && !OwnToolFiles.AreInPlace(dep, installDir))
+            throw new InvalidOperationException(
+                $"{name} is not used, because {string.Join(", ", dep.OwnFiles.Keys)} in {installDir} is not the one of Control Menu. "
+                + "Restart Control Menu to put it there again; the log says why if that fails.");
 
         return exePath;
     }

@@ -7,6 +7,7 @@
 @inject NavigationManager Nav
 @inject IEmailService EmailService
 @inject IVelopackUpdateService UpdateService
+@inject AppUpdateResult LastUpdate
 
 <SettingsSection Title="General">
     <SettingsGrid>
@@ -108,6 +109,10 @@
             <Label>Password</Label>
             <ChildContent>
                 <input type="password" class="form-control" value="@_smtpPassword" @onchange="SaveSmtpPassword" />
+                @if (_smtpPasswordUnreadable)
+                {
+                    <div class="text-danger">@UnreadableSecret.Notice("password")</div>
+                }
             </ChildContent>
         </SettingsGridCell>
 
@@ -183,7 +188,11 @@
         <SettingsGridCell FullRow="true">
             <Label>Application updates</Label>
             <ChildContent>
-                <button class="btn btn-secondary" @onclick="HandleCheckForUpdates" disabled="@_checking">
+                @if (LastUpdate.Message is { } outcome)
+                {
+                    <div class="mb-2 @(LastUpdate.Updated ? "text-success" : "text-danger")">@outcome</div>
+                }
+                <button class="btn btn-secondary" @onclick="HandleCheckForUpdates" disabled="@(_checking || _applying)">
                     <i class="bi bi-arrow-repeat"></i> @(_checking ? "Checking…" : "Check for updates")
                 </button>
                 @if (_lastResult is { } r)
@@ -194,6 +203,15 @@
                         <button class="btn btn-primary mt-2" @onclick="HandleDownloadAndApply" disabled="@_applying">
                             @(_applying ? "Applying…" : "Download and apply (app will restart)")
                         </button>
+                        <div class="mt-2">
+                            Close Control Menu in every other Windows account on this PC first: it would be
+                            closed, or the update would not go in. Windows asks for your permission before it
+                            installs the update.
+                        </div>
+                    }
+                    else if (!r.IsInstalled)
+                    {
+                        <div class="mt-2 text-muted">Updates are for installed copies only. This copy of Control Menu is not installed.</div>
                     }
                     else
                     {
@@ -227,6 +245,7 @@
     private string _smtpPort = "587";
     private string _smtpUsername = "";
     private string _smtpPassword = "";
+    private bool _smtpPasswordUnreadable;
     private string _fromEmail = "";
     private string _notificationEmail = "";
     private bool _sendingTest;
@@ -246,6 +265,7 @@
         _smtpPort = await Config.GetSettingAsync("smtp-port") ?? "587";
         _smtpUsername = await Config.GetSettingAsync("smtp-username") ?? "";
         _smtpPassword = await Config.GetSecretAsync("smtp-password") ?? "";
+        _smtpPasswordUnreadable = await Config.IsSecretUnreadableAsync("smtp-password");
         _fromEmail = await Config.GetSettingAsync("smtp-from-email") ?? "";
         _notificationEmail = await Config.GetSettingAsync("notification-email") ?? "";
         _wsscrcpyUrl = await Config.GetSettingAsync("wsscrcpy-url") ?? "http://localhost:8000";
@@ -309,6 +329,7 @@
             await Config.DeleteSettingAsync("smtp-password");
             ShowMessage("Password cleared.", false);
         }
+        _smtpPasswordUnreadable = false;
     }
 
     private async Task SaveFromEmail(ChangeEventArgs e)
@@ -393,7 +414,7 @@
         }
         catch (Exception ex)
         {
-            _updateError = ex.Message;
+            _updateError = $"The check for updates failed: {ex.Message}";
         }
         finally
         {
@@ -410,9 +431,9 @@
         try
         {
             await UpdateService.DownloadUpdateAsync();
-            // RequestApplyUpdate calls _lifetime.StopApplication; the SignalR
+            // RequestApplyUpdateAsync calls _lifetime.StopApplication; the SignalR
             // circuit will tear down. No further StateHasChanged matters past this point.
-            UpdateService.RequestApplyUpdate();
+            await UpdateService.RequestApplyUpdateAsync();
         }
         catch (Exception ex)
         {

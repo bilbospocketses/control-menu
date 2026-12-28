@@ -154,20 +154,22 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# adb  (DirectUrl: platform-tools-latest-windows.zip)
-# Version key: major.minor.micro joined with '.' from repository2-3.xml
-# (matches CheckDirectUrlVersionAsync with VersionCheckPattern having 3 groups)
+# adb  (DirectUrl: platform-tools_r<version>-win.zip)
+# Version key: major.minor.micro joined with '.' of the stable entry (channel-0)
+# in repository2-3.xml. The pattern is the VersionCheckPattern of adb in
+# AndroidDevicesModule.cs; a test compares the two. The hash is of the file of
+# exactly that version.
 # ---------------------------------------------------------------------------
 
 try {
     $xmlUrl = "https://dl.google.com/android/repository/repository2-3.xml"
     $xmlContent = (Invoke-WebRequest -Uri $xmlUrl -UseBasicParsing).Content
-    $versionPattern = 'path="platform-tools".*?<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>'
+    $versionPattern = 'path="platform-tools"(?:(?!</remotePackage>).)*?<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>(?:(?!</remotePackage>).)*?<channelRef ref="channel-0"/>'
     $m = [regex]::Match($xmlContent, $versionPattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
-    if (-not $m.Success) { throw "Could not parse adb version from repository2-3.xml" }
+    if (-not $m.Success) { throw "repository2-3.xml names no stable adb" }
     $adbVersion = "$($m.Groups[1].Value).$($m.Groups[2].Value).$($m.Groups[3].Value)"
 
-    $hash = Get-RemoteHash -Url "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
+    $hash = Get-RemoteHash -Url "https://dl.google.com/android/repository/platform-tools_r${adbVersion}-win.zip"
     Emit "adb" $adbVersion $hash
 }
 catch {

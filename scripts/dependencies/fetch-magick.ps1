@@ -12,6 +12,8 @@
 . "$PSScriptRoot\_Fetcher.ps1"
 
 # ---- Pinned constants (bump together) --------------------------------------
+# With another version here, a copy of the old one that an earlier first start left half done looks like
+# an update to SeedHydrator, and stays as it is.
 $Version = '7.1.2-25'
 $Url     = "https://github.com/ImageMagick/ImageMagick/releases/download/$Version/ImageMagick-$Version-portable-Q8-x64.7z"
 $Sha256  = 'ff7c559f51bad365e3662f004aaed0e18c937d110f6e01183363602c07246e40'

@@ -97,4 +97,38 @@ public class DeviceDashboardResilienceTests : BunitContext
         Assert.Null(ex);                                    // guard swallowed the throw; circuit intact
         Assert.Contains("Connection failed.", cut.Markup);  // and surfaced the error notice
     }
+
+    [Theory]
+    [InlineData("2222")]
+    [InlineData(null)]
+    public void Unlock_sends_the_pin_saved_now_not_the_one_at_opening(string? now)
+    {
+        var device = new Device
+        {
+            Id = Guid.NewGuid(),
+            Type = DeviceType.AndroidPhone,
+            ModuleId = "android-devices",
+            Name = "Pixel",
+            MacAddress = "",
+            LastKnownIp = "1.2.3.4",
+            AdbPort = 5555,
+        };
+        string? pin = "1111";
+        _devices.Setup(s => s.GetAllDevicesAsync()).ReturnsAsync(new[] { device });
+        _config.Setup(c => c.GetSecretAsync($"device-pin-{device.Id}", null)).ReturnsAsync(() => pin);
+        _adb.Setup(a => a.ConnectAsync("1.2.3.4", 5555)).ReturnsAsync(true);
+        var cut = Render<DeviceDashboard>(p => p
+            .Add(d => d.Title, "Android Phone")
+            .Add(d => d.Icon, "bi-phone")
+            .Add(d => d.DeviceType, DeviceType.AndroidPhone)
+            .Add(d => d.DeviceKind, "phone"));
+        pin = now;
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Unlock").Click();
+
+        _adb.Verify(a => a.UnlockWithPinAsync("1.2.3.4", 5555, "2222"), now is null ? Times.Never() : Times.Once());
+        _adb.Verify(a => a.UnlockWithPinAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>()),
+            now is null ? Times.Never() : Times.Once());
+        Assert.Contains(now is null ? "No PIN can be read for this Phone. Nothing was sent." : "Phone unlocked.", cut.Markup);
+    }
 }

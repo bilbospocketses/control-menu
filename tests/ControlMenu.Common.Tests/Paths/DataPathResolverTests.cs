@@ -9,14 +9,15 @@ public class DataPathResolverTests
     public void Velopack_GetDataRoot_RootsAtProgramDataControlMenu()
     {
         var r = new VelopackDataPathResolver(installRoot: @"C:\Program Files\ControlMenu", programData: @"C:\ProgramData");
-        Assert.Equal(@"C:\ProgramData\ControlMenu", r.GetDataRoot());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\config", r.GetConfigDir());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\config\controlmenu.db", r.GetDbPath());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\config\app-config.json", r.GetAppConfigPath());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\dependencies", r.GetDependenciesDir());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\logs", r.GetLogsDir());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\keys", r.GetKeysDir());
-        Assert.Equal(@"C:\ProgramData\ControlMenu\jellyfin-backups", r.GetJellyfinBackupsDir());
+        var root = Path.Combine(@"C:\ProgramData", "ControlMenu");
+        Assert.Equal(root, r.GetDataRoot());
+        Assert.Equal(Path.Combine(root, "config"), r.GetConfigDir());
+        Assert.Equal(Path.Combine(root, "config", "controlmenu.db"), r.GetDbPath());
+        Assert.Equal(Path.Combine(root, "config", "app-config.json"), r.GetAppConfigPath());
+        Assert.Equal(Path.Combine(root, "dependencies"), r.GetDependenciesDir());
+        Assert.Equal(Path.Combine(root, "logs"), r.GetLogsDir());
+        Assert.Equal(Path.Combine(root, "keys"), r.GetKeysDir());
+        Assert.Equal(Path.Combine(root, "jellyfin-backups"), r.GetJellyfinBackupsDir());
     }
 
     [Fact]
@@ -24,7 +25,7 @@ public class DataPathResolverTests
     {
         var r = new VelopackDataPathResolver(installRoot: @"C:\Program Files\ControlMenu", programData: @"C:\ProgramData");
         Assert.Equal(@"C:\Program Files\ControlMenu", r.GetInstallRoot());
-        Assert.Equal(@"C:\Program Files\ControlMenu\current", r.GetCurrentDir());
+        Assert.Equal(Path.Combine(@"C:\Program Files\ControlMenu", "current"), r.GetCurrentDir());
     }
 
     [Fact]

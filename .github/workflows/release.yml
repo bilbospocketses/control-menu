@@ -24,6 +24,17 @@ jobs:
           else
             echo "channel=stable" >> "$GITHUB_OUTPUT"
           fi
+      - name: Check that a stable release has its text
+        env:
+          CHANNEL: ${{ steps.channel.outputs.channel }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # In the job "prepare", so that a stable release without its text stops before anything is built,
+          # attested or published.
+          if [ "${CHANNEL}" = "stable" ] && ! grep -q '[^[:space:]]' "docs/release-notes/${VERSION}.md"; then
+            echo "::error::docs/release-notes/${VERSION}.md is missing or empty. A stable release needs its text."
+            exit 1
+          fi
       - id: signing
         env:
           # Generic signing-mode gate. Set this secret when a code-signing path
@@ -52,11 +63,9 @@ jobs:
         with:
           dotnet-version: 10.x
 
-      # Pin vpk to match the NuGet `Velopack` package version in
-      # ControlMenu.csproj + ControlMenuLauncher.csproj — the CLI and the
-      # runtime library share a release/serialization line and must stay in
-      # lockstep. 1.2.0 matches the Dependabot bump of the Velopack NuGet
-      # package (#44); `--msi` / `--instLocation PerMachine` are solidly
+      # The vpk CLI and the NuGet package `Velopack` (Directory.Packages.props)
+      # are of the same line, 1.2; the package is newer (1.2.161). Dependabot does
+      # not see this pin. `--msi` / `--instLocation PerMachine` are solidly
       # supported on the 1.2.0 line (bundled WiX 5). Mirrors ws-scrcpy-web's pin.
       - name: Install vpk CLI
         # Source-pinned to nuget.org + signature-validated via the repo nuget.config
@@ -92,7 +101,12 @@ jobs:
             -o publish -p:PublishSingleFile=false `
             /p:Version=${{ needs.prepare.outputs.version }}
 
-      # Pre-seed runtime dependencies (adb, sqlite3, go2rtc) into
+      # After the last publish: all three write into the same folder.
+      - name: Refuse a build with an old ASP.NET Core
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/assert-aspnetcore-version.ps1 publish
+
+      # Pre-seed runtime dependencies (adb, sqlite3, go2rtc, magick, vtracer, potrace) into
       # publish/seed/dependencies/<leaf>/. Each fetch-*.ps1 script downloads
       # its pinned version, verifies SHA-256, and stages the binary tree the
       # launcher's SeedHydrator copies into <dataRoot>/dependencies/ on first
@@ -130,14 +144,19 @@ jobs:
       # Allowlist prereq: add `azure/artifact-signing-action@*` to repo
       # `allowed_actions.patterns_allowed` before this step can resolve.
 
+      # Directly before the pack, so that it looks at the files as they are packed.
+      - name: Refuse a build that carries a test feed
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/assert-no-test-feed.ps1 publish
+
       - name: vpk pack (PerMachine MSI)
         shell: pwsh
         run: |
           # PerMachine MSI is the Windows install artifact. The MSI installs
-          # to C:\Program Files\ControlMenu\ and runs elevated; the launcher's
-          # InstallAcl.EnsureWritable grants the install-root ACL at first
-          # non-hook startup (Velopack PerMachine Gotchas 2 + 3). Setup.exe
-          # is still produced as a side effect of --msi; we publish both.
+          # to C:\Program Files\ControlMenu\ and runs elevated. Only
+          # administrators can write there, and the launcher changes nothing
+          # about that: Update.exe asks for the rights at each update. Setup.exe
+          # is still produced as a side effect of --msi; it is not published.
           vpk pack `
             --packId ControlMenu `
             --packVersion ${{ needs.prepare.outputs.version }} `
@@ -150,6 +169,17 @@ jobs:
             --msi `
             --instLocation PerMachine `
             -o Releases
+
+      # Directly after the pack, so that whatever signs, attests, sums up or uploads the MSI
+      # takes the changed one. The second step looks at the file itself and stops the release
+      # if it did not take the folder.
+      - name: Default folder of the MSI
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/msi-default-programfiles.ps1 Releases/ControlMenu-${{ needs.prepare.outputs.channel }}.msi
+
+      - name: Check the default folder of the MSI
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/msi-default-programfiles.ps1 Releases/ControlMenu-${{ needs.prepare.outputs.channel }}.msi -Check
 
       - name: Upload unsigned MSI (for Phase 4 signer)
         if: needs.prepare.outputs.signing_mode == 'signed'
@@ -205,36 +235,53 @@ jobs:
           path: artifacts/windows-final/
 
       - name: Generate SHA256SUMS
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
-          cd artifacts
-          find . -type f \( -name '*.msi' -o -name '*.nupkg' \) -exec sha256sum {} \; > ../SHA256SUMS
-          cd ..
+          cd artifacts/windows-final
+          # Every file that is published below, by name only, so that `sha256sum -c` works beside the
+          # downloaded files. A pattern without a file stays as it is, and sha256sum then stops the step.
+          sha256sum -- *.msi *.nupkg "releases.${CHANNEL}.json" > ../../SHA256SUMS
+          cd ../..
           cat SHA256SUMS
 
       - name: Generate release notes
+        env:
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          SIGNING_MODE: ${{ needs.prepare.outputs.signing_mode }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
+          if [ "${CHANNEL}" = "stable" ]; then
+            # The text the user has read. The job "prepare" stopped already if it is missing; once more here,
+            # because this step must never publish an empty one.
+            if ! grep -q '[^[:space:]]' "docs/release-notes/${VERSION}.md"; then
+              echo "::error::docs/release-notes/${VERSION}.md is missing or empty. A stable release needs its text."
+              exit 1
+            fi
+            cp "docs/release-notes/${VERSION}.md" release-notes.md
+            exit 0
+          fi
           UNSIGNED_FLAG=""
-          if [ "${{ needs.prepare.outputs.signing_mode }}" = "unsigned" ]; then
+          if [ "${SIGNING_MODE}" = "unsigned" ]; then
             UNSIGNED_FLAG=" (unsigned build — SmartScreen will warn; click 'More info' → 'Run anyway')"
           fi
-          echo "## Control Menu ${{ needs.prepare.outputs.version }}${UNSIGNED_FLAG}" > release-notes.md
+          echo "## Control Menu ${VERSION}${UNSIGNED_FLAG}" > release-notes.md
           echo "" >> release-notes.md
-          echo "Channel: \`${{ needs.prepare.outputs.channel }}\`" >> release-notes.md
+          echo "Channel: \`${CHANNEL}\`" >> release-notes.md
           echo "" >> release-notes.md
-          echo "**Install:** Download \`ControlMenu-${{ needs.prepare.outputs.version }}-win-Setup.msi\` below and run on Windows 11. PerMachine install to \`C:\\Program Files\\ControlMenu\\\`." >> release-notes.md
+          echo "**Install:** Download \`ControlMenu-${CHANNEL}.msi\` below and run on Windows 11. PerMachine install to \`C:\\Program Files\\ControlMenu\\\`." >> release-notes.md
           echo "" >> release-notes.md
           echo "See \`CHANGELOG.md\` for the full notes." >> release-notes.md
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
-          # NO --prerelease flag, EVEN for alpha/beta tags. Velopack's
-          # GithubSource queries the GitHub /releases/latest endpoint to
-          # discover updates; that endpoint EXCLUDES prereleases. Channel
-          # separation is handled by the per-channel releases.<channel>.json
-          # feed file already in the artifacts. Setting --prerelease=true
-          # would break in-app update discovery for beta-channel users.
-          # See feedback_velopack_permachine_lessons.md Gotcha 5.
+          # DO NOT PUSH a beta or alpha tag as things are. It would become the
+          # latest release, with releases.beta.json only. The app always asks
+          # for the channel "stable" (AppReleases.cs), so no installed version
+          # would find an update any more. Before a beta can be released, the
+          # app has to be able to ask for another channel, and the release has
+          # to be marked as a prerelease.
           body_path: release-notes.md
           files: |
             artifacts/windows-final/*.msi

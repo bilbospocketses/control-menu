@@ -68,6 +68,9 @@ public sealed class NetworkScanService : INetworkScanService
     // Test hook. Only visible to ControlMenu.Tests via [InternalsVisibleTo].
     internal void TestOnlyInject(ScanEvent evt) => Dispatch(evt);
 
+    // Test hook: the socket of the latest scan.
+    internal ClientWebSocket? TestOnlySocket { get { lock (_lock) return _ws; } }
+
     private void Dispatch(ScanEvent evt)
     {
         Subscriber[] snapshot;
@@ -134,6 +137,9 @@ public sealed class NetworkScanService : INetworkScanService
         }
 
         var ws = new ClientWebSocket();
+        // A ws-scrcpy-web that stops answering in the middle of a scan answers no pings either; without
+        // this the scan would wait for it for ever.
+        ws.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         try

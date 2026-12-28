@@ -12,6 +12,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using System.Net;
+using System.Runtime.InteropServices;
 
 namespace ControlMenu.Tests.Services;
 
@@ -98,7 +99,7 @@ public class DependencyManagerServiceTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "tool-a version 1.2.3", "", false));
 
         var service = CreateService(module);
@@ -165,7 +166,7 @@ public class DependencyManagerServiceTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "1.0.0", "", false));
 
         var service = CreateService(module);
@@ -192,7 +193,7 @@ public class DependencyManagerServiceTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync("missing-tool", "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync("missing-tool", "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(1, "", "not found", false));
 
         var service = CreateService(module);
@@ -248,7 +249,7 @@ public class DependencyManagerServiceTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "fake-tool 3.3.2", "", false));
 
         var depId = Guid.NewGuid();
@@ -290,12 +291,13 @@ public class DependencyManagerServiceTests : IDisposable
                 VersionPattern = @"Android Debug Bridge version ([\d.]+)",
                 SourceType = UpdateSourceType.DirectUrl,
                 VersionCheckUrl = "https://dl.google.com/android/repository/repository2-3.xml",
-                VersionCheckPattern = @"<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>",
+                VersionCheckPattern = new ControlMenu.Modules.AndroidDevices.AndroidDevicesModule()
+                    .Dependencies.Single(d => d.Name == "adb").VersionCheckPattern,
                 InstallPath = installDir
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "Android Debug Bridge version 36.0.0", "", false));
 
         var depId = Guid.NewGuid();
@@ -311,7 +313,7 @@ public class DependencyManagerServiceTests : IDisposable
         });
         await setupDb.SaveChangesAsync();
 
-        var xmlContent = "<repo><major>37</major><minor>0</minor><micro>0</micro></repo>";
+        var xmlContent = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Fixtures", "adb-list-2026-12-25.excerpt.xml"));
         var handler = new MockHttpHandler(xmlContent);
         var httpClient = new HttpClient(handler);
         _mockHttpFactory.Setup(f => f.CreateClient("dependency-updates")).Returns(httpClient);
@@ -321,7 +323,7 @@ public class DependencyManagerServiceTests : IDisposable
 
         Assert.Equal(DependencyStatus.UpdateAvailable, result.Status);
         Assert.Equal("36.0.0", result.InstalledVersion);
-        Assert.Equal("37.0.0", result.LatestVersion);
+        Assert.Equal("37.0.3", result.LatestVersion);
     }
 
     [Fact]
@@ -345,7 +347,7 @@ public class DependencyManagerServiceTests : IDisposable
                 InstallPath = installDir
             }
         ]);
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "potrace 1.16. Copyright (C) 2001-2019 Peter Selinger.", "", false));
 
         var depId = Guid.NewGuid();
@@ -399,7 +401,7 @@ public class DependencyManagerServiceTests : IDisposable
             }
         ]);
 
-        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync(localExe, "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "Docker version 27.1.0, build abc123", "", false));
 
         var depId = Guid.NewGuid();
@@ -593,7 +595,7 @@ public class DependencyManagerServiceTests : IDisposable
         // Post-extract verify (adb --version) on the freshly extracted binary succeeds.
         _mockExecutor.Setup(e => e.ExecuteAsync(
                 It.Is<string>(s => Path.GetFileNameWithoutExtension(s) == "adb"),
-                "--version", null, default))
+                "--version", null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, "Android Debug Bridge version 36.0.0", "", false));
 
         // Resolver maps (android-devices, adb) to a distinct local path; kill-server must use it.
@@ -739,12 +741,29 @@ public class DependencyManagerServiceTests : IDisposable
         Assert.Equal(4242, asset.SizeBytes);
     }
 
+    // What a release calls its file for this system and for the other one.
+    private static readonly string OursInARelease = OperatingSystem.IsWindows()
+        ? RuntimeInformation.OSArchitecture == Architecture.X64 ? "tool-b-win64.zip" : "tool-b-win32.zip"
+        : "tool-b-linux-x86_64.tar.gz";
+    private static readonly string TheirsInARelease = OperatingSystem.IsWindows() ? "tool-b-linux-x86_64.tar.gz" : "tool-b-win64.zip";
+
     [Fact]
     public async Task ResolveDownloadAssetAsync_NoAssetPattern_StillFiltersByPlatformToken()
     {
         // The platform-token filter is the heuristic for dependencies that declare no AssetPattern
         // and fall back to matching on the bare executable name. That fallback must keep filtering,
         // otherwise a Linux asset could be selected on Windows.
+        Assert.Null(await ResolveWithoutAPatternAsync(TheirsInARelease));
+    }
+
+    [Fact]
+    public async Task ResolveDownloadAssetAsync_NoAssetPattern_TakesTheOneForThisSystem()
+    {
+        Assert.Equal(OursInARelease, (await ResolveWithoutAPatternAsync(TheirsInARelease, OursInARelease))?.FileName);
+    }
+
+    private async Task<AssetMatch?> ResolveWithoutAPatternAsync(params string[] offered)
+    {
         var (installDir, _) = MakeLocalInstall("tool-b-install", "tool-b");
         var module = new FakeModule("test-module", "Test",
         [
@@ -772,13 +791,12 @@ public class DependencyManagerServiceTests : IDisposable
         });
         await setupDb.SaveChangesAsync();
 
-        var json = "{\"tag_name\":\"v1.0.0\",\"assets\":[{\"name\":\"tool-b-linux-x86_64.tar.gz\"," +
-                   "\"browser_download_url\":\"https://example.com/tool-b-linux.tar.gz\",\"size\":10}]}";
+        var assets = offered.Select(name =>
+            $"{{\"name\":\"{name}\",\"browser_download_url\":\"https://example.com/{name}\",\"size\":10}}");
+        var json = $"{{\"tag_name\":\"v1.0.0\",\"assets\":[{string.Join(',', assets)}]}}";
         _mockHttpFactory.Setup(f => f.CreateClient("github-api")).Returns(new HttpClient(new MockHttpHandler(json)));
 
-        var asset = await CreateService(module).ResolveDownloadAssetAsync(depId);
-
-        Assert.Null(asset);
+        return await CreateService(module).ResolveDownloadAssetAsync(depId);
     }
 
 }
@@ -838,6 +856,9 @@ internal class StubArtifactVerifier(ControlMenu.Services.Verification.Verificati
         string filePath, ControlMenu.Modules.ModuleDependency dep,
         string version, CancellationToken ct)
         => Task.FromResult(result);
+
+    public ControlMenu.Services.Verification.VerificationResult VerifySignatures(
+        IReadOnlyList<string> programs, ControlMenu.Modules.ModuleDependency dep) => result;
 }
 
 /// <summary>

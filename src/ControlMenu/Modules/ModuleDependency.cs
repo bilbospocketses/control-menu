@@ -7,6 +7,8 @@ public record ModuleDependency
 {
     public required string Name { get; init; }
     public required string ExecutableName { get; init; }
+    /// <summary>Other names of the program in a download. It is installed as <see cref="ExecutableName"/>.</summary>
+    public string[] NamesInDownload { get; init; } = [];
     public required string VersionCommand { get; init; }
     public required string VersionPattern { get; init; }
     public UpdateSourceType SourceType { get; init; }
@@ -15,7 +17,12 @@ public record ModuleDependency
     public string? ProjectHomeUrl { get; init; }
     public string? AssetPattern { get; init; }
     public string? InstallPath { get; init; }
-    public string[] RelatedFiles { get; init; } = [];
+    /// <summary>
+    /// Files of ours that must lie in the tool's folder: name there, and where Control Menu has it.
+    /// They go in with every install, before the tool runs for the first time, and are set right at
+    /// each start. Without them the tool is not used. See <see cref="ControlMenu.Services.OwnToolFiles"/>.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> OwnFiles { get; init; } = new Dictionary<string, string>();
     public string? VersionCheckUrl { get; init; }
     public string? VersionCheckPattern { get; init; }
     /// <summary>

@@ -5,7 +5,7 @@ namespace ControlMenu.Tests.Modules.Imaging;
 
 /// <summary>
 /// Integration tests for <see cref="ImageService.ConvertToIcoAsync"/>. These drive the
-/// REAL bundled magick.exe (via <see cref="ImageServiceFixture"/>) and assert against the
+/// real magick (via <see cref="ImageServiceFixture"/>) and assert against the
 /// actual bytes of the produced .ico — specifically the ICONDIR header, which is:
 ///   offset 0 (uint16 LE): reserved, must be 0
 ///   offset 2 (uint16 LE): image type, 1 = icon
@@ -23,11 +23,9 @@ public class ImageServiceIconTests
     private static ushort IconType(byte[] ico) => BinaryPrimitives.ReadUInt16LittleEndian(ico.AsSpan(2, 2));
     private static ushort EntryCount(byte[] ico) => BinaryPrimitives.ReadUInt16LittleEndian(ico.AsSpan(4, 2));
 
-    [SkippableFact]
+    [Fact]
     public async Task ConvertToIcoAsync_ProducesValidIco_With3Sizes()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var png = TestImages.CreatePng(1024, 1024);
 
         byte[] ico = await _fx.Service.ConvertToIcoAsync(png, new[] { 64, 128, 256 });
@@ -39,11 +37,9 @@ public class ImageServiceIconTests
         Assert.Equal(3, EntryCount(ico));  // three sizes -> three directory entries
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task ConvertToIcoAsync_DefaultSizes_Creates3Entries()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var png = TestImages.CreatePng(512, 512);
 
         // Default sizes (16,32,48) supplied explicitly; the service has no implicit default,
@@ -55,11 +51,9 @@ public class ImageServiceIconTests
         Assert.Equal(3, EntryCount(ico));
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task ConvertToIcoAsync_HandlesNonSquareInput()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var png = TestImages.CreatePng(200, 100);
 
         byte[] ico = await _fx.Service.ConvertToIcoAsync(png, new[] { 64 });
@@ -69,22 +63,18 @@ public class ImageServiceIconTests
         Assert.Equal(1, EntryCount(ico));  // single size -> single entry
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task ConvertToIcoAsync_NullSizes_Throws()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var png = TestImages.CreatePng(64, 64);
 
         await Assert.ThrowsAsync<ArgumentException>(
             () => _fx.Service.ConvertToIcoAsync(png, null!));
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task ConvertToIcoAsync_EmptySizes_Throws()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var png = TestImages.CreatePng(64, 64);
 
         await Assert.ThrowsAsync<ArgumentException>(

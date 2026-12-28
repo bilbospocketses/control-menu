@@ -262,7 +262,7 @@ public class DownloadAndInstallIntegrationTests : IDisposable
     public async Task VerifiedArtifact_PinnedHash_DoesExtract()
     {
         // Happy-path: a verifier that returns Verified=true (PinnedHash tier) must NOT be
-        // blocked by the gate. Assert SpyArchiveExtractor.Called == true.
+        // blocked by the gate, without the consent of the user. Assert SpyArchiveExtractor.Called == true.
         var (depId, module) = await SeedDependencyAsync(latestKnownVersion: "2.0.0");
 
         var zipBytes = BuildZip();
@@ -280,10 +280,35 @@ public class DownloadAndInstallIntegrationTests : IDisposable
 
         // Act — pipeline continues past the gate; it will eventually fail at FindExecutable
         // (no real binary in the spy-created dir) but that's after extraction.
-        await service.DownloadAndInstallAsync(depId, asset, allowUnverified: true);
+        await service.DownloadAndInstallAsync(depId, asset, allowUnverified: false);
 
         // Assert: extractor WAS called (gate did not block a verified artifact)
         Assert.True(_extractorSpy.Called, "Extractor MUST be called when artifact is cryptographically verified.");
+    }
+
+    [Theory]
+    [InlineData("go2rtc", true, 1)]   // a version too old to start did not run: the update has to start it
+    [InlineData("go2rtc", false, 0)]
+    [InlineData("fake-tool", true, 0)]
+    public async Task AnInstalledGo2Rtc_IsStarted_AlsoWhenItDidNotRunBefore(string name, bool installs, int starts)
+    {
+        var (depId, module) = await SeedDependencyAsync(name: name);
+        var exe = OperatingSystem.IsWindows() ? name + ".exe" : name;
+        if (installs) _extractorSpy.FileToCreate = exe;
+        _mockGo2Rtc.Setup(g => g.IsRunning).Returns(false);
+        _mockExecutor.Setup(e => e.ExecuteAsync(It.IsAny<string>(), "--version", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CommandResult(0, "2.0.0", "", false));
+        _mockHttpFactory.Setup(f => f.CreateClient("dependency-updates"))
+            .Returns(new HttpClient(new MockBinaryHttpHandler(BuildZip())));
+        var verifier = new Mock<IArtifactVerifier>();
+        verifier.Setup(v => v.VerifyAsync(It.IsAny<string>(), It.IsAny<ModuleDependency>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new VerificationResult(true, VerificationTier.PinnedHash, "SHA-256", "pinned match"));
+
+        var result = await CreateService(verifier.Object, module).DownloadAndInstallAsync(
+            depId, new AssetMatch("tool.zip", "https://example.com/tool.zip", 1, AutoSelected: true));
+
+        Assert.Equal(installs, result.Success);
+        _mockGo2Rtc.Verify(g => g.Restart(), Times.Exactly(starts));
     }
 
     // ---------------------------------------------------------------------------
@@ -337,11 +362,15 @@ internal sealed class SpyArchiveExtractor : IArchiveExtractor
 {
     public bool Called { get; private set; }
 
+    /// <summary>Name of the one file the archive "holds"; null for an empty one.</summary>
+    public string? FileToCreate { get; set; }
+
     public void Extract(string archivePath, string destDir)
     {
         Called = true;
         // Create the destDir so callers that check for it don't crash.
         Directory.CreateDirectory(destDir);
+        if (FileToCreate is not null) File.WriteAllText(Path.Combine(destDir, FileToCreate), "x");
     }
 }
 

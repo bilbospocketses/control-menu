@@ -89,6 +89,44 @@ public class OnvifClientTests
         Assert.Equal("rtsp://192.168.1.50:554/Streaming/Channels/101", uri);
     }
 
+    private static HttpResponseMessage StreamUriResponse(string uri) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent($"""
+            <soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope"
+                           xmlns:tt="http://www.onvif.org/ver10/schema">
+              <soap:Body><tt:Uri>{uri}</tt:Uri></soap:Body>
+            </soap:Envelope>
+            """)
+    };
+
+    [Theory]
+    [InlineData("rtsp://203.0.113.9:554/Streaming/Channels/101", "rtsp://192.168.1.50:554/Streaming/Channels/101")]
+    [InlineData("rtsp://203.0.113.9/live?channel=1&amp;subtype=0", "rtsp://192.168.1.50/live?channel=1&subtype=0")]
+    [InlineData("rtsps://camera.example:322/live%20one", "rtsps://192.168.1.50:322/live%20one")]
+    public async Task GetStreamUriAsync_ReplacesAForeignHost_WithTheDevicesOwn(string offered, string expected)
+    {
+        // The device names this address, and the camera login is later sent to it.
+        var sut = CreateClient(StreamUriResponse(offered), out _);
+
+        var uri = await sut.GetStreamUriAsync("http://192.168.1.50/onvif/device_service", "p", "admin", "secret", default);
+
+        Assert.Equal(expected, uri);
+    }
+
+    [Theory]
+    [InlineData("http://192.168.1.50/video.mjpg", "'http'")]
+    [InlineData("exec://192.168.1.50/cmd", "'exec'")]
+    [InlineData("not a url", "not valid")]
+    public async Task GetStreamUriAsync_Refuses_AnAddressThatIsNotRtsp(string offered, string named)
+    {
+        var sut = CreateClient(StreamUriResponse(offered), out _);
+
+        var ex = await Assert.ThrowsAsync<OnvifSoapFaultException>(() =>
+            sut.GetStreamUriAsync("http://192.168.1.50/onvif/device_service", "p", "admin", "secret", default));
+
+        Assert.Contains(named, ex.Message);
+    }
+
     [Fact]
     public async Task SoapFault_AuthFailed_ThrowsOnvifAuthenticationException()
     {

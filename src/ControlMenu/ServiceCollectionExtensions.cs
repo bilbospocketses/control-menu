@@ -66,7 +66,8 @@ public static class ServiceCollectionExtensions
         // Data Protection (used by SecretStore for encrypting settings).
         // Keys directory is created during resolver bootstrap, so the
         // PersistKeysToFileSystem call here just needs to point at it.
-        // DPAPI on Windows encrypts the key file at rest with the machine key;
+        // DPAPI on Windows encrypts the key file at rest for the current Windows account:
+        // no other one can read the secrets (ConfigurationService says so on the pages);
         // without it Serilog logs "No XML encryptor configured" and the key XML
         // sits in plaintext under <dataRoot>/keys/.
         var dataProtection = services.AddDataProtection()
@@ -81,10 +82,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<ICommandExecutor, CommandExecutor>();
         services.AddScoped<ISecretStore, SecretStore>();
         services.AddScoped<IConfigurationService, ConfigurationService>();
+        services.AddSingleton(sp => new ForeignToolFiles(
+            ControlMenu.Common.Access.FileOwners.OfThisComputer(),
+            dataPathResolver.GetDependenciesDir(),
+            sp.GetRequiredService<ILogger<ForeignToolFiles>>()));
         services.AddScoped<IDependencyPathResolver>(sp =>
             new DependencyPathResolver(
                 sp.GetRequiredService<ModuleDiscoveryService>().Modules,
-                sp.GetRequiredService<IConfigurationService>()));
+                sp.GetRequiredService<IConfigurationService>(),
+                sp.GetRequiredService<ForeignToolFiles>()));
         services.AddSingleton<IDeviceChangeNotifier, DeviceChangeNotifier>();
         services.AddScoped<IDeviceService, DeviceService>();
         services.AddScoped<IDeviceTypeCache, DeviceTypeCache>();
@@ -99,6 +105,10 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IScrcpyProbeService, ScrcpyProbeService>();
         services.AddSingleton<ControlMenu.Services.Update.UpdateApplyState>();
         services.AddSingleton<ControlMenu.Services.Update.IVelopackUpdateService, ControlMenu.Services.Update.VelopackUpdateService>();
+        services.AddSingleton(sp => new ControlMenu.Services.Update.AppUpdateResult(
+            ControlMenu.Common.Update.UpdateNoteFile.In(dataPathResolver.GetDataRoot()),
+            ControlMenu.Services.Update.AppUpdateResult.RunningVersion,
+            sp.GetRequiredService<ILogger<ControlMenu.Services.Update.AppUpdateResult>>()));
 
         // Android Devices module services
         services.AddScoped<IAdbService, AdbService>();
@@ -116,6 +126,7 @@ public static class ServiceCollectionExtensions
 
         // Jellyfin module services
         services.AddScoped<IJellyfinDirectoryResolver, JellyfinDirectoryResolver>();
+        services.AddSingleton<BackupsInProgramFolder>();
         services.AddScoped<IJellyfinService, JellyfinService>();
         services.AddScoped<IBackgroundJobService, BackgroundJobService>();
 
@@ -142,7 +153,12 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IHikvisionIsapiClient, HikvisionIsapiClient>();
         // Pooled handler (shared, recycled) for Hikvision ISAPI probes — avoids a socket-per-probe
         // leak during camera scans. 5s timeout preserves the previous per-call bound.
-        services.AddHttpClient("hikvision-isapi", c => c.Timeout = TimeSpan.FromSeconds(5));
+        // Neither camera client follows redirects: a device could send the signed ONVIF login, or a
+        // request of ours, on to an address of its choice.
+        services.AddHttpClient("hikvision-isapi", c => c.Timeout = TimeSpan.FromSeconds(5))
+            .UseSocketsHttpHandler((handler, _) => handler.AllowAutoRedirect = false);
+        services.AddHttpClient(OnvifClient.HttpClientName)
+            .UseSocketsHttpHandler((handler, _) => handler.AllowAutoRedirect = false);
         services.AddSingleton<IRtspProbeClient, RtspProbeClient>();
         services.AddSingleton<ICameraScanService, CameraScanService>();
         services.AddSingleton<IntervalChangeSignal>();

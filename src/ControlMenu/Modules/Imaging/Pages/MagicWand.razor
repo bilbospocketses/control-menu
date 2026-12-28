@@ -2,7 +2,7 @@
 @using ControlMenu.Modules.Imaging.Services
 @using ControlMenu.Modules.Imaging.Services.Options
 @inject IImageService Svc
-@inject IWebHostEnvironment Env
+@inject ControlMenu.Common.Paths.IDataPathResolver Paths
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -31,11 +31,11 @@
             <input type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
-            <div class="form-hint">File System Access API not available in this browser. Type the full path instead.</div>
+            <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
-    @if (_sourceInfo is not null && _imageUrl is not null)
+    @if (_sourceInfo is not null && _source.Url is not null)
     {
         <div class="form-group">
             <label class="form-label">Image — click a background pixel to seed</label>
@@ -54,7 +54,7 @@
             @* The preview swaps in for the source once a seed is set; the checkerboard makes
                transparency visible. The marker dot sits over the click point in display coords. *@
             <div class="wand-stage checker" style="position:relative; max-width:@(DisplayMaxWidth)px;">
-                <img src="@(_previewUrl ?? _imageUrl)" id="@ImgElementId"
+                <img src="@(_preview.Url ?? _source.Url)" id="@ImgElementId"
                      class="wand-image"
                      style="display:block; width:100%; height:auto; cursor:crosshair;"
                      @onclick="OnImageClick" />
@@ -102,7 +102,7 @@
                 disabled="@(_seedX is null || _applying)">
             <i class="bi bi-magic"></i> Apply &amp; Save
         </button>
-        @if (_seedX is null)
+        @if (_seedX is null && _source.Url is not null)
         {
             <div class="form-hint">Click a pixel in the image above to enable Apply.</div>
         }
@@ -114,11 +114,19 @@
             <i class="bi bi-check-circle-fill" style="color:var(--success-color); font-size:1.2rem;"></i>
             <div>
                 <strong>@_resultMessage</strong>
+                @if (_sourceInfo?.FirstFrameNotice is { } frameNotice)
+                {
+                    <div>@frameNotice</div>
+                }
                 @if (_savedPath is not null)
                 {
                     <div style="margin-top:0.25rem; font-size:0.85rem; color:var(--text-secondary);">
                         Saved to: <code>@_savedPath</code>
                     </div>
+                }
+                @if (_preview.IsMissing)
+                {
+                    <div>@WebCopy.SavedButMissing</div>
                 }
             </div>
             @if (_downloadUrl is not null)
@@ -154,15 +162,12 @@
     // Fallback path mode
     private string _sourcePath = "";
 
-    // Source displayed via a temp web-copy URL (so the rendered <img> maps to source pixels).
-    private string? _imageUrl;
-    private string? _imageWebCopyPath;
+    // The ORIGINAL, so that the rendered <img> maps to source pixels. Goes with the page.
+    private readonly WebCopy _source = new();
 
-    // Live preview / Apply result, served via a /temp web-copy URL kept OFF the SignalR circuit
-    // (rather than pushed as a full base64 data: URL). _previewWebCopyPath tracks the current copy
-    // so each new preview replaces the prior one instead of accumulating temp files.
-    private string? _previewUrl;
-    private string? _previewWebCopyPath;
+    // Live preview / Apply result, kept OFF the SignalR circuit (rather than pushed as a full
+    // base64 data: URL). Goes with the page.
+    private readonly WebCopy _preview = new();
 
     // Seed in SOURCE pixel coordinates; marker position as a percentage of the displayed image.
     private int? _seedX;
@@ -190,7 +195,7 @@
         ResetResult();
         ResetSeedAndPreview();
         _sourceInfo = null;
-        ClearImageWebCopy();
+        _source.Clear();
 
         try
         {
@@ -213,7 +218,7 @@
         ResetResult();
         ResetSeedAndPreview();
         _sourceInfo = null;
-        ClearImageWebCopy();
+        _source.Clear();
 
         var source = _sourcePath.Trim();
         if (string.IsNullOrWhiteSpace(source) || !File.Exists(source)) return;
@@ -234,11 +239,22 @@
     {
         try
         {
-            _sourceInfo = await Svc.GetInfoAsync(bytes);
-            // Publish a temp web-copy of the ORIGINAL so the browser can render it for clicking.
-            var ext = (_sourceInfo.Format ?? "png").ToLowerInvariant();
-            _imageWebCopyPath = PublishWebCopy(bytes, ext, out var url);
-            _imageUrl = url;
+            var info = await Svc.GetInfoAsync(bytes);
+            if (info.Format?.Contains("SVG", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                _fileBytes = null;
+                _error = "This file is an SVG, which has no pixels to pick. Turn it into a PNG with SVG Rasterize first.";
+                return;
+            }
+
+            // Served as it is only if it is a kind of picture that a browser knows.
+            if (WebCopy.ExtensionOf(info.Format) is { } ext)
+                _source.Publish(Paths, bytes, ext);
+            else
+                _source.Publish(Paths, await Svc.ConvertFormatAsync(bytes, "PNG"), "png");
+            _sourceInfo = info;
+            if (_source.IsMissing)
+                _error = "This page's own copy of the picture could not be written, so the picture is missing here and no pixel can be picked.";
         }
         catch (Exception ex)
         {
@@ -343,8 +359,10 @@
             var pngBytes = await Task.Run(() =>
                 FloodFillPreviewEngine.RenderPreviewPng(bytes, seedX, seedY, tol, contig));
 
-            SetPreviewWebCopy(pngBytes);
-            _error = null;
+            _preview.Publish(Paths, pngBytes, "png");
+            _error = _preview.IsMissing
+                ? "The preview is missing, because this page's own copy of it could not be written. Apply & Save still works."
+                : null;
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex)
@@ -392,8 +410,8 @@
                     _savedPath = savedName;
                     // The authoritative magick result drives BOTH the stage preview and the
                     // download via one /temp web-copy, served off the circuit (not a base64 URL).
-                    SetPreviewWebCopy(outBytes);
-                    _downloadUrl = _previewUrl;
+                    _preview.Publish(Paths, outBytes, "png");
+                    _downloadUrl = _preview.Url;
                 }
                 else
                 {
@@ -405,11 +423,11 @@
                 var source = _sourcePath.Trim();
                 var sourceDir = Path.GetDirectoryName(source)!;
                 var targetPath = Path.Combine(sourceDir, _outFileName);
-                await File.WriteAllBytesAsync(targetPath, outBytes);
+                _savedPath = await OutputFile.WriteNewAsync(targetPath, outBytes);
+                _outFileName = Path.GetFileName(_savedPath);
                 _resultMessage = "Background removed successfully.";
-                _savedPath = targetPath;
-                SetPreviewWebCopy(outBytes);
-                _downloadUrl = _previewUrl;
+                _preview.Publish(Paths, outBytes, "png");
+                _downloadUrl = _preview.Url;
             }
         }
         catch (ArgumentException ex)
@@ -430,61 +448,6 @@
         }
     }
 
-    /// <summary>
-    /// Writes <paramref name="bytes"/> to a GUID-named file under wwwroot/temp and returns the
-    /// public URL via <paramref name="url"/>, scheduling a best-effort delete after 5 minutes.
-    /// Returns the on-disk path so the caller can replace/track the current web copy.
-    /// </summary>
-    private string PublishWebCopy(byte[] bytes, string ext, out string url)
-    {
-        var tempDir = Path.Combine(Env.WebRootPath, "temp");
-        Directory.CreateDirectory(tempDir);
-        var webCopy = Path.Combine(tempDir, $"{Guid.NewGuid():N}.{ext}");
-        File.WriteAllBytes(webCopy, bytes);
-        url = $"/temp/{Path.GetFileName(webCopy)}";
-
-        // Backstop sweep for a copy the page never got to delete itself. Tied to the component
-        // lifetime so navigating away cancels it, rather than leaving one live 5-minute timer per
-        // conversion holding onto the path; Dispose deletes the current copy eagerly regardless.
-        _ = Task.Delay(TimeSpan.FromMinutes(5), _lifetime.Token).ContinueWith(_ =>
-        {
-            try { if (File.Exists(webCopy)) File.Delete(webCopy); } catch { }
-        }, TaskContinuationOptions.OnlyOnRanToCompletion);
-
-        return webCopy;
-    }
-
-    /// <summary>
-    /// Publishes <paramref name="pngBytes"/> as the current stage preview via a /temp web-copy
-    /// (served off the circuit), replacing any prior preview copy so they don't accumulate.
-    /// </summary>
-    private void SetPreviewWebCopy(byte[] pngBytes)
-    {
-        DeletePreviewWebCopy();
-        _previewWebCopyPath = PublishWebCopy(pngBytes, "png", out var url);
-        _previewUrl = url;
-    }
-
-    private void DeletePreviewWebCopy()
-    {
-        if (_previewWebCopyPath is not null)
-        {
-            try { if (File.Exists(_previewWebCopyPath)) File.Delete(_previewWebCopyPath); } catch { }
-            _previewWebCopyPath = null;
-        }
-        _previewUrl = null;
-    }
-
-    private void ClearImageWebCopy()
-    {
-        if (_imageWebCopyPath is not null)
-        {
-            try { if (File.Exists(_imageWebCopyPath)) File.Delete(_imageWebCopyPath); } catch { }
-            _imageWebCopyPath = null;
-        }
-        _imageUrl = null;
-    }
-
     private void ResetResult()
     {
         _resultMessage = null;
@@ -497,21 +460,14 @@
     {
         _seedX = null;
         _seedY = null;
-        DeletePreviewWebCopy();
+        _preview.Clear();
         _error = null;
     }
 
-    // Delete this page's /temp web-copies on teardown (navigate-away), rather than leaving them
-    // for the 5-minute fallback timer. Both helpers no-op when nothing is tracked.
-    // Cancelled on Dispose; bounds the backstop sweep timers to the component's lifetime.
-    private readonly CancellationTokenSource _lifetime = new();
-
     public void Dispose()
     {
-        ClearImageWebCopy();
-        DeletePreviewWebCopy();
-        _lifetime.Cancel();
-        _lifetime.Dispose();
+        _source.Dispose();
+        _preview.Dispose();
     }
 
     // FilePickerResult / ElementRect are shared public records in this namespace

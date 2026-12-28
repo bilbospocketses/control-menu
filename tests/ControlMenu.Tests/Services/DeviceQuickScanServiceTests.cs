@@ -2,6 +2,9 @@ using ControlMenu.Data.Entities;
 using ControlMenu.Modules.AndroidDevices.Services;
 using ControlMenu.Services;
 using ControlMenu.Services.Network;
+using ControlMenu.Tests.Data;
+using ControlMenu.Tests.Services.Fakes;
+using Microsoft.Extensions.Time.Testing;
 using Moq;
 
 namespace ControlMenu.Tests.Services;
@@ -103,6 +106,107 @@ public class DeviceQuickScanServiceTests
         Assert.Equal(1, result.PortsUpdated);
         Assert.Equal(5556, registered.AdbPort);
         _devices.Verify(d => d.UpdateDeviceAsync(registered), Times.Once);
+    }
+
+    [Fact]
+    public async Task TwoEntriesWithOneMac_BothGetAddressAndPort()
+    {
+        Device Entry(string name, string mac) => new()
+        {
+            Id = Guid.NewGuid(), Name = name, MacAddress = mac, ModuleId = "android-devices", AdbPort = 5555,
+        };
+        var first = Entry("phone", "aa-bb-cc-dd-ee-02");
+        var second = Entry("the same phone", "AA-BB-CC-DD-EE-02");
+        var away = new[] { Entry("tablet", "aa-bb-cc-dd-ee-03"), Entry("the same tablet", "aa-bb-cc-dd-ee-03") };
+        _adb.Setup(a => a.ScanMdnsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MdnsAdbDevice> { new("svc", "10.0.0.6", 5556) });
+        _net.Setup(n => n.GetArpTableAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ArpEntry>)new List<ArpEntry> { new("10.0.0.6", "aa-bb-cc-dd-ee-02", "dynamic") });
+
+        var result = await Create().RunMdnsAndMergeAsync(new List<Device> { first, second, away[0], away[1] });
+
+        Assert.Equal(new DeviceQuickScanResult(2, 2, 0), result);
+        Assert.Empty(_handler.Discovered);
+        foreach (var device in new[] { first, second })
+        {
+            Assert.Equal(5556, device.AdbPort);
+            _devices.Verify(d => d.UpdateLastSeenAsync(device.Id, "10.0.0.6"), Times.Once);
+            _devices.Verify(d => d.UpdateDeviceAsync(device), Times.Once);
+        }
+        Assert.All(away, d => Assert.Equal(5555, d.AdbPort));
+        _devices.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AddressAndPortChanged_BothAreSaved()
+    {
+        // The real service: saving the port saves the whole copy, the address in it too.
+        using var database = TestDbContextFactory.CreateFactory();
+        var time = new FakeTimeProvider();
+        var devices = new DeviceService(database, new FakeDeviceChangeNotifier(), time);
+        await devices.AddDeviceAsync(new Device
+        {
+            Id = Guid.NewGuid(), Name = "phone", MacAddress = "aa-bb-cc-dd-ee-02", ModuleId = "android-devices",
+            AdbPort = 5555, LastKnownIp = "10.0.0.5", LastSeen = time.GetUtcNow().UtcDateTime,
+        });
+        var registered = await devices.GetAllDevicesAsync();
+        time.Advance(TimeSpan.FromDays(1));
+        // Something else has the old address now, so its row stays.
+        _handler.SeedDiscovered(new DiscoveredDevice("other", "10.0.0.5", 5555, null, "tcp"));
+        _adb.Setup(a => a.ScanMdnsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MdnsAdbDevice> { new("svc", "10.0.0.6", 5556) });
+        _net.Setup(n => n.GetArpTableAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ArpEntry>)new List<ArpEntry> { new("10.0.0.6", "aa-bb-cc-dd-ee-02", "dynamic") });
+
+        var result = await new DeviceQuickScanService(_adb.Object, _net.Object, _handler, devices)
+            .RunMdnsAndMergeAsync(registered);
+
+        var saved = Assert.Single(await devices.GetAllDevicesAsync());
+        Assert.Equal(
+            ("10.0.0.6", 5556, (DateTime?)time.GetUtcNow().UtcDateTime),
+            (saved.LastKnownIp, saved.AdbPort, saved.LastSeen));
+        Assert.Equal(new DeviceQuickScanResult(1, 1, 0), result);
+        Assert.Equal("other", Assert.Single(_handler.Discovered).ServiceName);
+    }
+
+    [Fact]
+    public async Task OneDeviceFoundTwice_CountsOnce()
+    {
+        var registered = new Device
+        {
+            Id = Guid.NewGuid(), Name = "phone", MacAddress = "aa-bb-cc-dd-ee-02", ModuleId = "android-devices", AdbPort = 5555,
+        };
+        _adb.Setup(a => a.ScanMdnsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MdnsAdbDevice> { new("svc", "10.0.0.6", 5555), new("svc-2", "10.0.0.6", 5555) });
+        _net.Setup(n => n.GetArpTableAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ArpEntry>)new List<ArpEntry> { new("10.0.0.6", "aa-bb-cc-dd-ee-02", "dynamic") });
+
+        var result = await Create().RunMdnsAndMergeAsync(new List<Device> { registered });
+
+        Assert.Equal(new DeviceQuickScanResult(1, 0, 0), result);
+        Assert.Empty(_handler.Discovered);
+    }
+
+    [Fact]
+    public async Task CarryOverDiscovered_AtTheNewAddressOfARegisteredDevice_IsDropped()
+    {
+        // Not seen via mDNS: the new address comes from the MAC, and the row there is this device.
+        var registered = new Device
+        {
+            Id = Guid.NewGuid(), Name = "phone", MacAddress = "aa-bb-cc-dd-ee-03", ModuleId = "android-devices",
+            AdbPort = 5555, LastKnownIp = "10.0.0.5",
+        };
+        _handler.SeedDiscovered(new DiscoveredDevice("ghost", "10.0.0.6", 5555, null, "tcp"));
+        _adb.Setup(a => a.ScanMdnsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<MdnsAdbDevice>());
+        _net.Setup(n => n.GetArpTableAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ArpEntry>)new List<ArpEntry>());
+        _net.Setup(n => n.ResolveIpFromMacAsync("aa-bb-cc-dd-ee-03", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("10.0.0.6");
+
+        await Create().RunMdnsAndMergeAsync(new List<Device> { registered });
+
+        Assert.Empty(_handler.Discovered);
     }
 
     [Fact]

@@ -50,20 +50,23 @@ public class NetworkDiscoveryServiceTests
         Assert.Equal("aa-bb-cc-dd-ee-ff", NetworkDiscoveryService.NormalizeMac("AA:BB:CC:DD:EE:FF"));
     }
 
+    private const string PingIsForbidden = "This computer does not answer its own ping. If ping is forbidden here, this test cannot pass.";
+
     [Fact]
     public async Task PingAsync_Loopback_ReturnsTrue()
     {
-        if (!OperatingSystem.IsWindows()) return; // real ICMP; loopback may be blocked on a locked-down CI
         var svc = new NetworkDiscoveryService(Mock.Of<IArpTableProvider>());
-        Assert.True(await svc.PingAsync("127.0.0.1"));
+        Assert.True(await svc.PingAsync("127.0.0.1"), PingIsForbidden); // real ICMP
     }
 
     [Fact]
     public async Task PingAsync_UnroutableAddress_ReturnsFalse()
     {
-        if (!OperatingSystem.IsWindows()) return; // real ICMP; gate to the app's supported platform
-        // 192.0.2.1 is RFC 5737 TEST-NET-1 — guaranteed never to respond, so the ping times out.
         var svc = new NetworkDiscoveryService(Mock.Of<IArpTableProvider>());
+        // Without this a computer that sends no ping at all would pass.
+        Assert.True(await svc.PingAsync("127.0.0.1"), PingIsForbidden);
+
+        // 192.0.2.1 is RFC 5737 TEST-NET-1 — guaranteed never to respond, so the ping times out.
         Assert.False(await svc.PingAsync("192.0.2.1"));
     }
 }

@@ -1,7 +1,7 @@
 namespace ControlMenu.Services.Update;
 
 /// <summary>
-/// Shared flag set by <see cref="VelopackUpdateService.RequestApplyUpdate"/> and read by
+/// Shared flag set by <see cref="VelopackUpdateService.RequestApplyUpdateAsync"/> and read by
 /// <c>Program</c> after the host stops, so the process returns the apply-update exit code
 /// explicitly (a clean <c>return</c> from Main) instead of via a clobberable
 /// <see cref="System.Environment.ExitCode"/>. Registered as a singleton.

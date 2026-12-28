@@ -299,6 +299,43 @@ public class JellyfinServiceMediaCardTests : IDisposable
         Assert.Null(path);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task BackupLibraryCardAsync_Throws_WhenTheCardCannotBeRead(HttpStatusCode status)
+    {
+        var (service, _) = CreateService(_ => new HttpResponseMessage(status));
+
+        // Null means "there is no card", and the caller deletes the card on the strength of it.
+        // Only 404 says that; any other error says nothing about the card.
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig));
+    }
+
+    [Fact]
+    public async Task BackupLibraryCardAsync_Throws_WhenTheAnswerIsEmpty()
+    {
+        var (service, _) = CreateService(_ => Png([]));
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig));
+    }
+
+    [Fact]
+    public async Task BackupLibraryCardAsync_Throws_AndWritesNothing_WhenTheAnswerIsNotAnImage()
+    {
+        // A proxy in front of Jellyfin can answer 200 with its own login or error page.
+        var (service, _) = CreateService(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html>Sign in</html>", Encoding.UTF8, "text/html")
+        });
+
+        await Assert.ThrowsAsync<InvalidDataException>(
+            () => service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig));
+        Assert.False(Directory.Exists(Path.Combine(_backupDir, "media-cards")));
+    }
+
     [Fact]
     public async Task FindLatestCardBackupAsync_ReturnsTheNewestBackupForThatLibrary()
     {
@@ -315,6 +352,154 @@ public class JellyfinServiceMediaCardTests : IDisposable
 
         Assert.Equal(newer, await service.FindLatestCardBackupAsync("Movies"));
         Assert.Equal(other, await service.FindLatestCardBackupAsync("Playlists"));
+    }
+
+    [Fact]
+    public async Task FindLatestCardBackupAsync_IgnoresALibraryWhoseNameOnlyStartsTheSame()
+    {
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var movies = Path.Combine(dir, "Movies-20260801-120000.png");
+        var movies4K = Path.Combine(dir, "Movies-4K-20260901-120000.png");
+        foreach (var f in new[] { movies, movies4K }) await File.WriteAllBytesAsync(f, [1]);
+        File.SetLastWriteTimeUtc(movies, DateTime.UtcNow.AddDays(-30));
+        File.SetLastWriteTimeUtc(movies4K, DateTime.UtcNow);
+
+        var (service, _) = CreateService();
+
+        Assert.Equal(movies, await service.FindLatestCardBackupAsync("Movies"));
+        Assert.Equal(movies4K, await service.FindLatestCardBackupAsync("Movies-4K"));
+        Assert.Null(await service.FindLatestCardBackupAsync("Mov"));
+    }
+
+    [Fact]
+    public async Task RestoreLibraryCardAsync_KeepsTheChosenBackupOnOffer_WhenTheUploadFails()
+    {
+        // Restore saves the present card first, and that copy is then the newest backup. If the
+        // upload fails, the card the user asked for must still be the one Restore offers.
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var wanted = Path.Combine(dir, "Movies-20260801-120000.png");
+        var present = Path.Combine(dir, "Movies-20260901-120000.png");
+        foreach (var f in new[] { wanted, present }) await File.WriteAllBytesAsync(f, [1]);
+        File.SetLastWriteTimeUtc(wanted, DateTime.UtcNow.AddDays(-30));
+        File.SetLastWriteTimeUtc(present, DateTime.UtcNow.AddMinutes(-1));
+        var (service, _) = CreateService(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
+
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => service.RestoreLibraryCardAsync("lib-movies", wanted, ApiConfig));
+
+        Assert.Equal(wanted, await service.FindLatestCardBackupAsync("Movies"));
+    }
+
+    [Fact]
+    public async Task BackupLibraryCardAsync_LeavesTheOldBackupOnOffer_WhenTheWriteBreaksOff()
+    {
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var old = Path.Combine(dir, "Movies-20260801-120000.png");
+        await File.WriteAllBytesAsync(old, [1]);
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-30));
+        // The picture has arrived and the file is about to be written: here the run is canceled,
+        // which stops the write as a full disk does.
+        using var cancel = new CancellationTokenSource();
+        _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync()).ReturnsAsync(_backupDir).Callback(cancel.Cancel);
+        var (service, _) = CreateService(_ => Png([1, 2, 3]));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig, cancel.Token));
+
+        Assert.Equal(old, await service.FindLatestCardBackupAsync("Movies"));
+        Assert.Equal([old], Directory.GetFiles(dir));
+    }
+
+    [Fact]
+    public async Task OfCardBackupsWithTheSameFileDate_TheLaterNameIsTheNewest()
+    {
+        // The file system's clock ticks in steps, so two backups right after each other can share
+        // a date. Restore and the cleanup then have to go by the name.
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var date = DateTime.UtcNow.AddDays(-1);
+        var files = Enumerable.Range(10, 40).Select(s => Path.Combine(dir, $"Movies-20260801-1200{s}.png")).ToArray();
+        foreach (var path in files)
+        {
+            await File.WriteAllBytesAsync(path, [1]);
+            File.SetLastWriteTimeUtc(path, date);
+        }
+        var (service, _) = CreateService();
+
+        Assert.Equal(files[^1], await service.FindLatestCardBackupAsync("Movies"));
+        await service.CleanupOldBackupsAsync();
+        Assert.Equal(files[^3..], Directory.GetFiles(dir).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>A card backup of "Movies" whose name and file date are this far from now.</summary>
+    private string CardDated(TimeSpan fromNow)
+    {
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, $"Movies-{DateTimeOffset.Now + fromNow:yyyyMMdd-HHmmss}.png");
+        File.WriteAllBytes(path, [7]);
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow + fromNow);
+        return path;
+    }
+
+    [Fact]
+    public async Task CardsDatedAhead_NeverPushOutTheBackupOfTheRunThatJustEnded()
+    {
+        // Made while the clock was wrong. Counted, they would be the newest three for years.
+        string[] ahead = [.. Enumerable.Range(1000, 3).Select(d => CardDated(TimeSpan.FromDays(d)))];
+        var (service, _) = CreateService(_ => Png([1, 2, 3]));
+
+        var made = await service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig);
+        await service.CleanupOldBackupsAsync();
+
+        Assert.True(File.Exists(made));
+        Assert.All(ahead, path => Assert.True(File.Exists(path)));
+    }
+
+    [Fact]
+    public async Task FindLatestCardBackupAsync_OffersACardDatedAheadOnlyWhenThereIsNoOther()
+    {
+        var ahead = CardDated(TimeSpan.FromDays(1000));
+        var (service, _) = CreateService();
+        Assert.Equal(ahead, await service.FindLatestCardBackupAsync("Movies"));
+
+        CardDated(TimeSpan.FromDays(-20));
+        var newest = CardDated(TimeSpan.FromDays(-10));
+
+        Assert.Equal(newest, await service.FindLatestCardBackupAsync("Movies"));
+    }
+
+    [Fact]
+    public async Task ACardAFewMinutesAhead_IsTheNewest()
+    {
+        // The clock of a network drive is often a little ahead of this one, and Restore has to
+        // offer the card it has just saved.
+        CardDated(TimeSpan.FromDays(-10));
+        var justSaved = CardDated(TimeSpan.FromMinutes(5));
+        var (service, _) = CreateService();
+
+        Assert.Equal(justSaved, await service.FindLatestCardBackupAsync("Movies"));
+    }
+
+    [Fact]
+    public async Task BackupLibraryCardAsync_TwoInOneSecond_AreBothKept()
+    {
+        // The names of the next ten minutes are taken, so the new one finds its own among them.
+        var dir = Path.Combine(_backupDir, "media-cards");
+        Directory.CreateDirectory(dir);
+        var now = DateTimeOffset.Now;
+        var taken = Enumerable.Range(0, 600).Select(s => Path.Combine(dir, $"Movies-{now.AddSeconds(s):yyyyMMdd-HHmmss}.png")).ToArray();
+        foreach (var path in taken) await File.WriteAllBytesAsync(path, [7]);
+        var (service, _) = CreateService(_ => Png([1, 2, 3]));
+
+        var made = await service.BackupLibraryCardAsync("lib-movies", "Movies", ApiConfig);
+
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(made!));
+        Assert.All(taken, path => Assert.Equal([7], File.ReadAllBytes(path)));
+        Assert.Equal(made, await service.FindLatestCardBackupAsync("Movies"));
     }
 
     [Fact]

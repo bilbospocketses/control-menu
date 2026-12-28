@@ -30,6 +30,11 @@ public class ImagingModule : IToolModule
             // full-feature portable. e.g. ImageMagick-7.1.2-25-portable-Q8-x64.7z
             AssetPattern = @"ImageMagick-[\d.]+-\d+-portable-Q8-x64\.7z",
             InstallPath = Path.Combine(DepsRoot, "magick"),
+            // The download has an open policy.xml. fetch-magick.ps1 does the same for the bundled one.
+            OwnFiles = new Dictionary<string, string>
+            {
+                ["policy.xml"] = Path.Combine(AppContext.BaseDirectory, "Modules", "Imaging", "Resources", "magick-policy.xml")
+            },
             // T1: KnownHashes keyed by DependencyManagerService.ResolveTargetVersion output.
             // GitHub deps strip the leading "v" from the tag (e.g. "7.1.2-25").
             // Pinned 2026-06-18; refresh via scripts/update-dependency-hashes.ps1.
@@ -37,7 +42,7 @@ public class ImagingModule : IToolModule
             {
                 ["7.1.2-25"] = "ff7c559f51bad365e3662f004aaed0e18c937d110f6e01183363602c07246e40"
             },
-            // T2: in-toto JSONL provenance published alongside each ImageMagick release.
+            // T2: the list of checksums in each ImageMagick release (its signature is not checked).
             AllowedHosts = ["github.com", "*.githubusercontent.com"],
             Checksum = new ControlMenu.Services.Verification.ChecksumSource(
                 "https://github.com/ImageMagick/ImageMagick/releases/download/{version}/ImageMagick-{version}.intoto.jsonl",

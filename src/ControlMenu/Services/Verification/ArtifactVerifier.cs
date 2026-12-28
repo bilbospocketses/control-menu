@@ -63,24 +63,26 @@ public sealed class ArtifactVerifier(IAuthenticodeInspector authenticode, HttpCl
             }
         }
 
-        // T3 - Authenticode signer pin
-        if (dep.ExpectedSigner is { } expectedSigner)
-        {
-            var info = _authenticode.Inspect(filePath);
-            if (info.IsSigned)
-            {
-                var ok = info.IsTrusted
-                    && string.Equals(info.SubjectCn, expectedSigner, StringComparison.OrdinalIgnoreCase);
-                return ok
-                    ? new VerificationResult(true, VerificationTier.Authenticode, "Authenticode", $"signed by {info.SubjectCn}")
-                    : new VerificationResult(false, VerificationTier.Authenticode, "Authenticode",
-                        $"signature check failed (trusted={info.IsTrusted}, subject={info.SubjectCn})");
-            }
-            // unsigned -> fall through
-        }
-
         return new VerificationResult(false, VerificationTier.Unverified, null,
             "no cryptographic tier available");
+    }
+
+    // T3 - Authenticode signer pin. Not in VerifyAsync: an archive has no signature.
+    public VerificationResult VerifySignatures(IReadOnlyList<string> programs, ModuleDependency dep)
+    {
+        var found = programs.Select(p => (Name: Path.GetFileName(p), Info: _authenticode.Inspect(p))).ToList();
+        if (found.All(p => !p.Info.IsSigned))
+            return new VerificationResult(false, VerificationTier.Unverified, null, "no program is signed");
+
+        var wrong = found
+            .Where(p => !(p.Info is { IsSigned: true, IsTrusted: true }
+                && string.Equals(p.Info.SubjectCn, dep.ExpectedSigner, StringComparison.OrdinalIgnoreCase)))
+            .Select(p => $"{p.Name} (signed={p.Info.IsSigned}, trusted={p.Info.IsTrusted}, subject={p.Info.SubjectCn})")
+            .ToList();
+        return wrong.Count == 0
+            ? new VerificationResult(true, VerificationTier.Authenticode, "Authenticode", $"signed by {dep.ExpectedSigner}")
+            : new VerificationResult(false, VerificationTier.Authenticode, "Authenticode",
+                $"no valid signature of {dep.ExpectedSigner}: {string.Join(", ", wrong)}");
     }
 
     private static async Task<string> HashHexAsync(string path, ChecksumAlgorithm algo, CancellationToken ct)

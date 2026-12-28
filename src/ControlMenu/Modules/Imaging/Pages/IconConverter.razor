@@ -1,7 +1,7 @@
 @page "/imaging/icon-converter"
 @using ControlMenu.Modules.Imaging.Services
 @inject IImageService IconService
-@inject IWebHostEnvironment Env
+@inject ControlMenu.Common.Paths.IDataPathResolver Paths
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -30,7 +30,7 @@
             <input type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" />
-            <div class="form-hint">File System Access API not available in this browser. Type the full path instead.</div>
+            <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
@@ -78,10 +78,14 @@
                         Saved to: <code>@_savedPath</code>
                     </div>
                 }
+                @if (_webCopy.IsMissing)
+                {
+                    <div>@WebCopy.SavedButMissing</div>
+                }
             </div>
-            @if (_downloadUrl is not null)
+            @if (_webCopy.Url is not null)
             {
-                <a href="@_downloadUrl" download="@_icoFileName" class="btn-pill btn-pill-success">
+                <a href="@_webCopy.Url" download="@_icoFileName" class="btn-pill btn-pill-success">
                     <i class="bi bi-download"></i> Download Copy
                 </a>
             }
@@ -96,10 +100,8 @@
     private string? _error;
     private string? _resultMessage;
     private string? _savedPath;
-    private string? _downloadUrl;
-    // Tracks the current /temp download copy so each new conversion replaces the prior one instead
-    // of accumulating, and so Dispose can delete it on navigate-away rather than waiting on the timer.
-    private string? _downloadWebCopyPath;
+    // The "Download Copy" the page offers. Goes with the page.
+    private readonly WebCopy _webCopy = new();
     private string? _icoFileName;
 
     // File System Access API mode
@@ -124,7 +126,7 @@
     private async Task PickFile()
     {
         _resultMessage = null;
-        DeleteDownloadWebCopy();
+        _webCopy.Clear();
         _savedPath = null;
         _error = null;
 
@@ -156,7 +158,7 @@
         _converting = true;
         _resultMessage = null;
         _savedPath = null;
-        DeleteDownloadWebCopy();
+        _webCopy.Clear();
         _error = null;
 
         try
@@ -176,7 +178,7 @@
                     _savedPath = savedName;
 
                     // Also provide a web download copy (replaces any prior copy; deleted on Dispose).
-                    SetDownloadWebCopy(icoBytes, "ico");
+                    _webCopy.Publish(Paths, icoBytes, "ico");
                 }
                 else
                 {
@@ -200,12 +202,12 @@
 
                 var sourceBytes = await File.ReadAllBytesAsync(source);
                 var icoBytes = await IconService.ConvertToIcoAsync(sourceBytes, sizes);
-                await File.WriteAllBytesAsync(targetPath, icoBytes);
+                _savedPath = await OutputFile.WriteNewAsync(targetPath, icoBytes);
+                _icoFileName = Path.GetFileName(_savedPath);
                 _resultMessage = "Icon created successfully.";
-                _savedPath = targetPath;
 
                 // Provide a web download copy (replaces any prior copy; deleted on Dispose).
-                SetDownloadWebCopy(icoBytes, "ico");
+                _webCopy.Publish(Paths, icoBytes, "ico");
             }
         }
         catch (Exception ex)
@@ -218,62 +220,7 @@
         }
     }
 
-    /// <summary>
-    /// Publishes <paramref name="bytes"/> as the current download copy via a /temp web-copy,
-    /// replacing any prior copy so they don't accumulate.
-    /// </summary>
-    private void SetDownloadWebCopy(byte[] bytes, string ext)
-    {
-        DeleteDownloadWebCopy();
-        _downloadWebCopyPath = PublishWebCopy(bytes, ext, out var url);
-        _downloadUrl = url;
-    }
-
-    /// <summary>
-    /// Writes <paramref name="bytes"/> to a GUID-named file under wwwroot/temp and returns the
-    /// public URL via <paramref name="url"/>, scheduling a best-effort delete after 5 minutes.
-    /// Returns the on-disk path so the caller can replace/track the current web copy.
-    /// </summary>
-    private string PublishWebCopy(byte[] bytes, string ext, out string url)
-    {
-        var tempDir = Path.Combine(Env.WebRootPath, "temp");
-        Directory.CreateDirectory(tempDir);
-        var webCopy = Path.Combine(tempDir, $"{Guid.NewGuid():N}.{ext}");
-        File.WriteAllBytes(webCopy, bytes);
-        url = $"/temp/{Path.GetFileName(webCopy)}";
-
-        // Backstop sweep for a copy the page never got to delete itself. Tied to the component
-        // lifetime so navigating away cancels it, rather than leaving one live 5-minute timer per
-        // conversion holding onto the path; Dispose deletes the current copy eagerly regardless.
-        _ = Task.Delay(TimeSpan.FromMinutes(5), _lifetime.Token).ContinueWith(_ =>
-        {
-            try { if (File.Exists(webCopy)) File.Delete(webCopy); } catch { }
-        }, TaskContinuationOptions.OnlyOnRanToCompletion);
-
-        return webCopy;
-    }
-
-    private void DeleteDownloadWebCopy()
-    {
-        if (_downloadWebCopyPath is not null)
-        {
-            try { if (File.Exists(_downloadWebCopyPath)) File.Delete(_downloadWebCopyPath); } catch { }
-            _downloadWebCopyPath = null;
-        }
-        _downloadUrl = null;
-    }
-
-    // Delete this page's /temp download copy on teardown (navigate-away), rather than leaving it
-    // for the 5-minute fallback timer. No-ops when nothing is tracked.
-    // Cancelled on Dispose; bounds the backstop sweep timers to the component's lifetime.
-    private readonly CancellationTokenSource _lifetime = new();
-
-    public void Dispose()
-    {
-        DeleteDownloadWebCopy();
-        _lifetime.Cancel();
-        _lifetime.Dispose();
-    }
+    public void Dispose() => _webCopy.Dispose();
 
     private record FilePickerResult(string Name, string BytesBase64);
 }

@@ -62,7 +62,7 @@
         }
         else
         {
-            <button class="btn btn-secondary" @onclick="GoNext">Skip</button>
+            <button class="btn btn-secondary" @onclick="MoveOn">Skip</button>
             <button class="btn btn-primary" @onclick="GoNext">
                 Next <i class="bi bi-arrow-right"></i>
             </button>
@@ -105,10 +105,19 @@
         if (_currentStep == WizardStep.Cameras && _camerasRef is not null)
             await _camerasRef.SaveAsync();
         else if (_currentStep == WizardStep.Jellyfin && _jellyfinRef is not null)
-            await _jellyfinRef.SaveAsync();
+        {
+            // Moving on would hide the message that says a value was refused.
+            if (!await _jellyfinRef.SaveAsync()) return;
+        }
         else if (_currentStep == WizardStep.Email && _emailRef is not null)
             await _emailRef.SaveAsync();
 
+        MoveOn();
+    }
+
+    /// <summary>The next step, saving nothing. This is all that Skip does.</summary>
+    private void MoveOn()
+    {
         if (_currentStep < WizardStep.Done)
             _currentStep = (WizardStep)((int)_currentStep + 1);
     }

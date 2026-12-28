@@ -77,6 +77,9 @@ public class ResolveTargetVersionTests : IDisposable
             return Task.FromResult(new VerificationResult(
                 false, VerificationTier.Unverified, null, "capture stub"));
         }
+
+        public VerificationResult VerifySignatures(IReadOnlyList<string> programs, ModuleDependency dep) =>
+            throw new InvalidOperationException("ends before the programs are looked at");
     }
 
     private static byte[] BuildMinimalZip()
@@ -163,17 +166,15 @@ public class ResolveTargetVersionTests : IDisposable
     [Fact]
     public async Task GitHub_LatestKnownVersionPreferred_OverFilenameVersion()
     {
-        // GitHub entity: LatestKnownVersion="36.0.0" (v-stripped by CheckGitHubVersionAsync),
-        // asset filename also has a number. LatestKnownVersion MUST win — it is the KnownHashes key.
+        // LatestKnownVersion (v-stripped by CheckGitHubVersionAsync) MUST win: it is the KnownHashes
+        // key. The file name gives only "7.1.2" here, which would find no hash.
         var captured = await CaptureVersionAsync(
             UpdateSourceType.GitHub,
-            latestKnownVersion: "36.0.0",
-            installedVersion: "35.0.0",
-            assetFileName: "platform-tools_r36.0.0-windows.zip");
+            latestKnownVersion: "7.1.2-25",
+            installedVersion: "7.1.1-40",
+            assetFileName: "ImageMagick-7.1.2-25-portable-Q8-x64.7z");
 
-        // Key assertion: "36.0.0" not "36.0.0" from filename (both happen to be same here, but
-        // LatestKnownVersion is the source; Task 8 pins against this string).
-        Assert.Equal("36.0.0", captured);
+        Assert.Equal("7.1.2-25", captured);
     }
 
     [Fact]
@@ -182,11 +183,11 @@ public class ResolveTargetVersionTests : IDisposable
         // DirectUrl entity: version stored as-is from version-check pattern output.
         var captured = await CaptureVersionAsync(
             UpdateSourceType.DirectUrl,
-            latestKnownVersion: "37.0.0",
+            latestKnownVersion: "37.0.1",
             installedVersion: "36.0.0",
             assetFileName: "adb-37.0.0-windows.zip");
 
-        Assert.Equal("37.0.0", captured);
+        Assert.Equal("37.0.1", captured);
     }
 
     [Fact]

@@ -59,6 +59,10 @@
         <input type="password" class="form-control" style="max-width: 400px;"
                placeholder="Enter Jellyfin API key..."
                @bind="_apiKey" />
+        @if (_apiKeyUnreadable)
+        {
+            <div class="form-hint" style="color: var(--danger-color);">@UnreadableSecret.Notice("API key")</div>
+        }
     </div>
 
     <div class="form-group">
@@ -71,8 +75,13 @@
 
     <div class="form-group">
         <label>Backup Retention (days)</label>
-        <input type="number" class="form-control" style="max-width: 120px;" min="1" max="90"
+        <input type="number" class="form-control" style="max-width: 120px;"
+               min="@DatabaseBackups.MinRetentionDays" max="@DatabaseBackups.MaxRetentionDays"
                @bind="_retentionDays" />
+        @if (!DatabaseBackups.IsValidRetention(_retentionDays))
+        {
+            <div class="form-hint" style="color: var(--danger-color);">@DatabaseBackups.RetentionRangeMessage</div>
+        }
     </div>
 </div>
 
@@ -84,8 +93,10 @@
     private string _dbPath = "";
     private string _baseUrl = "";
     private string _apiKey = "";
+    private string _savedApiKey = ""; // written only if the field differs: another page may have saved a newer one
+    private bool _apiKeyUnreadable;
     private string _userId = "";
-    private int _retentionDays = 5;
+    private int _retentionDays = DatabaseBackups.DefaultRetentionDays;
     private bool _parsing;
     private string? _parseMessage;
     private bool _parseError;
@@ -96,16 +107,19 @@
         _containerName = await Config.GetSettingAsync("jellyfin-container-name") ?? "";
         _dbPath = await Config.GetSettingAsync("jellyfin-db-path") ?? "";
         _baseUrl = await Config.GetSettingAsync("jellyfin-base-url") ?? "http://127.0.0.1:8096";
-        _apiKey = await Config.GetSecretAsync("jellyfin-api-key") ?? "";
+        _apiKey = _savedApiKey = await Config.GetSecretAsync("jellyfin-api-key") ?? "";
+        _apiKeyUnreadable = await Config.IsSecretUnreadableAsync("jellyfin-api-key");
         _userId = await Config.GetSettingAsync("jellyfin-user-id") ?? "";
         var retStr = await Config.GetSettingAsync("jellyfin-backup-retention-days");
-        _retentionDays = int.TryParse(retStr, out var d) ? d : 5;
+        _retentionDays = DatabaseBackups.ReadRetention(retStr);
         UpdateState();
     }
 
-    private async Task ParseCompose()
+    /// <summary>Reads the compose file and, if it can be used, saves its path and what it says.
+    /// False when it cannot: nothing is saved, and the step shows why.</summary>
+    private async Task<bool> ParseCompose()
     {
-        if (string.IsNullOrWhiteSpace(_composePath)) return;
+        if (string.IsNullOrWhiteSpace(_composePath)) return true;
         _parsing = true;
         _parseMessage = null;
         StateHasChanged();
@@ -122,31 +136,44 @@
         {
             _containerName = result.ContainerName ?? "";
             _dbPath = result.DbPath ?? "";
-            _parseMessage = $"Detected container: {_containerName}, DB: {_dbPath}";
+            _parseMessage = result.ContainerName is null
+                ? $"No container_name in the file, so \"jellyfin\" is used. DB: {_dbPath}"
+                : $"Detected container: {_containerName}, DB: {_dbPath}";
             _parseError = false;
 
             // Auto-save parsed values immediately
             await Config.SetSettingAsync("jellyfin-compose-path", _composePath.Trim());
             if (!string.IsNullOrEmpty(_containerName))
                 await Config.SetSettingAsync("jellyfin-container-name", _containerName);
+            else
+                await Config.DeleteSettingAsync("jellyfin-container-name"); // it came from another file
             if (!string.IsNullOrEmpty(result.DbPath))
                 await Config.SetSettingAsync("jellyfin-db-path", result.DbPath);
         }
         UpdateState();
+        return !_parseError;
     }
 
-    public async Task SaveAsync()
+    /// <summary>Saves the step. False when the compose file cannot be used or the retention is out
+    /// of range: everything else is saved, and the step shows why that was not.</summary>
+    public async Task<bool> SaveAsync()
     {
-        if (!string.IsNullOrWhiteSpace(_composePath))
-            await Config.SetSettingAsync("jellyfin-compose-path", _composePath.Trim());
+        var composeValid = await ParseCompose();
         if (!string.IsNullOrWhiteSpace(_baseUrl))
             await Config.SetSettingAsync("jellyfin-base-url", _baseUrl.Trim());
-        if (!string.IsNullOrWhiteSpace(_apiKey))
+        if (!string.IsNullOrWhiteSpace(_apiKey) && _apiKey != _savedApiKey)
+        {
             await Config.SetSecretAsync("jellyfin-api-key", _apiKey.Trim());
+            _savedApiKey = _apiKey;
+            _apiKeyUnreadable = false;
+        }
         if (!string.IsNullOrWhiteSpace(_userId))
             await Config.SetSettingAsync("jellyfin-user-id", _userId.Trim());
-        await Config.SetSettingAsync("jellyfin-backup-retention-days", _retentionDays.ToString());
+        var retentionValid = DatabaseBackups.IsValidRetention(_retentionDays);
+        if (retentionValid)
+            await Config.SetSettingAsync("jellyfin-backup-retention-days", _retentionDays.ToString());
         UpdateState();
+        return composeValid && retentionValid;
     }
 
     private void UpdateState()

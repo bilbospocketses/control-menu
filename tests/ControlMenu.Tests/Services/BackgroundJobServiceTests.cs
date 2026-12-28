@@ -135,4 +135,83 @@ public class BackgroundJobServiceTests : IDisposable
         Assert.Single(jobs);
         Assert.Equal("jellyfin", jobs[0].ModuleId);
     }
+
+    /// <summary>A service that starts while the process ids in <paramref name="live"/> are other running copies.</summary>
+    private sealed class ServiceBeside(InMemoryDbContextFactory db, params int[] live) : BackgroundJobService(db)
+    {
+        internal override bool IsOfLiveCopy(int processId, DateTime? startedAt) => live.Contains(processId);
+    }
+
+    [Fact]
+    public async Task FailInterruptedJobsAsync_FailsWhatAnEarlierRunLeft_AndNothingElse()
+    {
+        var queued = await _service.CreateJobAsync("jellyfin", "queued");
+        var running = await _service.CreateJobAsync("jellyfin", "running");
+        await _service.StartJobAsync(running.Id, 123);
+        var done = await _service.CreateJobAsync("jellyfin", "done");
+        await _service.CompleteJobAsync(done.Id);
+
+        await new ServiceBeside(_dbFactory).FailInterruptedJobsAsync();
+
+        Assert.Empty(await _service.GetActiveJobsAsync());
+        foreach (var id in new[] { queued.Id, running.Id })
+        {
+            var job = await _service.GetJobAsync(id);
+            Assert.Equal(JobStatus.Failed, job!.Status);
+            Assert.Equal("Control Menu was closed before the job finished.", job.ErrorMessage);
+            Assert.NotNull(job.CompletedAt);
+        }
+        var untouched = await _service.GetJobAsync(done.Id);
+        Assert.Equal(JobStatus.Completed, untouched!.Status);
+        Assert.Null(untouched.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task FailInterruptedJobsAsync_LeavesTheJobsOfAnotherRunningCopy()
+    {
+        // Queued by this process, so the row carries its id before the worker has started.
+        var queued = await _service.CreateJobAsync("jellyfin", "queued");
+        var running = await _service.CreateJobAsync("jellyfin", "running");
+        await _service.StartJobAsync(running.Id, 456);
+
+        await new ServiceBeside(_dbFactory, Environment.ProcessId, 456).FailInterruptedJobsAsync();
+
+        Assert.Equal(JobStatus.Queued, (await _service.GetJobAsync(queued.Id))!.Status);
+        Assert.Equal(JobStatus.Running, (await _service.GetJobAsync(running.Id))!.Status);
+    }
+
+    [Fact]
+    public void IsOfLiveCopy_TellsARunningCopyFromAnythingElseWithItsNumber()
+    {
+        // This test process stands in for the other copy; the asking one is given another id.
+        using var copy = System.Diagnostics.Process.GetCurrentProcess();
+        var begun = copy.StartTime.ToUniversalTime();
+        const int asking = -1;
+
+        Assert.True(BackgroundJobService.IsOfLiveCopy(copy.Id, begun.AddMinutes(1), asking, copy.ProcessName));
+        Assert.True(BackgroundJobService.IsOfLiveCopy(copy.Id, null, asking, copy.ProcessName));
+        // The number was given anew: the job is older than the process, or another program has it.
+        Assert.False(BackgroundJobService.IsOfLiveCopy(copy.Id, begun.AddMinutes(-1), asking, copy.ProcessName));
+        Assert.False(BackgroundJobService.IsOfLiveCopy(copy.Id, begun.AddMinutes(1), asking, "another-program"));
+        // Our own number, as in a container, where it is the same at every start.
+        Assert.False(BackgroundJobService.IsOfLiveCopy(copy.Id, begun.AddMinutes(1), copy.Id, copy.ProcessName));
+        Assert.False(BackgroundJobService.IsOfLiveCopy(int.MaxValue, begun, asking, copy.ProcessName));
+    }
+
+    [Fact]
+    public async Task FailUnfinishedJobAsync_FailsAQueuedJob_AndKeepsAFinishedOne()
+    {
+        var queued = await _service.CreateJobAsync("jellyfin", "queued");
+        var done = await _service.CreateJobAsync("jellyfin", "done");
+        await _service.CompleteJobAsync(done.Id);
+
+        await _service.FailUnfinishedJobAsync(queued.Id, "no key");
+        await _service.FailUnfinishedJobAsync(done.Id, "too late");
+
+        var failed = await _service.GetJobAsync(queued.Id);
+        Assert.Equal(JobStatus.Failed, failed!.Status);
+        Assert.Equal("no key", failed.ErrorMessage);
+        Assert.NotNull(failed.CompletedAt);
+        Assert.Equal(JobStatus.Completed, (await _service.GetJobAsync(done.Id))!.Status);
+    }
 }

@@ -59,6 +59,10 @@
             <Label>API Key</Label>
             <ChildContent>
                 <input type="password" class="form-control" value="@_apiKey" @onchange="SaveApiKey" />
+                @if (_apiKeyUnreadable)
+                {
+                    <div class="text-danger">@UnreadableSecret.Notice("API key")</div>
+                }
             </ChildContent>
         </SettingsGridCell>
 
@@ -88,6 +92,14 @@
                 <td>
                     <input class="form-control" @bind="_backupDirectory" @bind:event="onchange" @onblur="SaveBackupDirectory" />
                     <span style="font-size:11px;color:var(--text-secondary);margin-top:4px;display:block;">@_backupCount files, @FormatSize(_backupSize)</span>
+                    @if (_backupProblem is not null)
+                    {
+                        <div class="alert alert-danger" style="margin-top:8px;">@_backupProblem</div>
+                    }
+                    @if (_backupsLeft is not null)
+                    {
+                        <div class="alert @_backupsLeft.CssClass" style="margin-top:8px;">@_backupsLeft.Text</div>
+                    }
                 </td>
             </tr>
             <tr>
@@ -95,12 +107,20 @@
                 <td>
                     <input class="form-control" @bind="_logDirectory" @bind:event="onchange" @onblur="SaveLogDirectory" />
                     <span style="font-size:11px;color:var(--text-secondary);margin-top:4px;display:block;">@_logCount files</span>
+                    @if (_logProblem is not null)
+                    {
+                        <div class="alert alert-danger" style="margin-top:8px;">@_logProblem</div>
+                    }
+                    @if (_logsLeft is not null)
+                    {
+                        <div class="alert @_logsLeft.CssClass" style="margin-top:8px;">@_logsLeft.Text</div>
+                    }
                 </td>
             </tr>
             <tr>
                 <td><strong>Retention</strong></td>
                 <td>
-                    <input type="number" class="form-control" @bind="_retentionDays" @bind:event="onchange" @onblur="SaveRetention" min="1" max="365" style="width:120px;display:inline-block;" />
+                    <input type="number" class="form-control" @bind="_retentionDays" @bind:event="onchange" @onblur="SaveRetention" min="@DatabaseBackups.MinRetentionDays" max="@DatabaseBackups.MaxRetentionDays" style="width:120px;display:inline-block;" />
                     <span style="margin-left:8px;color:var(--text-secondary);">days</span>
                 </td>
             </tr>
@@ -141,9 +161,10 @@
     private string _composePath = "";
     private string _baseUrl = "";
     private string _apiKey = "";
+    private bool _apiKeyUnreadable;
     private string _userId = "";
     private string _castCrewEmail = "";
-    private int _retentionDays = 5;
+    private int _retentionDays = DatabaseBackups.DefaultRetentionDays;
     private string _backupDirectory = "";
     private string _logDirectory = "";
     private bool _parsing;
@@ -152,17 +173,26 @@
     private long _backupSize;
     private int _logCount;
 
+    // These stay on the page: nobody would look into the old folder again.
+    private string? _backupProblem, _logProblem;
+    private LeftBehind? _backupsLeft, _logsLeft;
+
+    private sealed record LeftBehind(string Text, string CssClass);
+
     protected override async Task OnInitializedAsync()
     {
         _composePath = await Config.GetSettingAsync("jellyfin-compose-path") ?? "";
         _baseUrl = await Config.GetSettingAsync("jellyfin-base-url") ?? "http://127.0.0.1:8096";
         _apiKey = await Config.GetSecretAsync("jellyfin-api-key") ?? "";
+        _apiKeyUnreadable = await Config.IsSecretUnreadableAsync("jellyfin-api-key");
         _userId = await Config.GetSettingAsync("jellyfin-user-id") ?? "";
         _castCrewEmail = await Config.GetSettingAsync("jellyfin-castcrew-notify-email") ?? "";
         var retStr = await Config.GetSettingAsync("jellyfin-backup-retention-days");
-        _retentionDays = int.TryParse(retStr, out var d) ? d : 5;
+        _retentionDays = DatabaseBackups.ReadRetention(retStr);
         _backupDirectory = await DirectoryResolver.GetBackupDirectoryAsync();
         _logDirectory = await DirectoryResolver.GetLogDirectoryAsync();
+        _backupProblem = Explain(_backupDirectory, "backups");
+        _logProblem = Explain(_logDirectory, "logs");
 
         RefreshDirectoryStats();
 
@@ -178,8 +208,19 @@
         Notice.Clear();
         StateHasChanged();
 
-        await Config.SetSettingAsync("jellyfin-compose-path", _composePath);
-        _parseResult = await JellyfinService.ParseComposeFileAsync();
+        // Parsed before it is stored, so that a typo does not replace a path that works. An empty
+        // field is not a typo: it clears the path.
+        var path = (_composePath ?? "").Trim();
+        var candidate = path.Length == 0 ? null : ComposeParser.Parse(path);
+        if (candidate?.ErrorMessage is not null)
+        {
+            _parseResult = candidate;
+        }
+        else
+        {
+            await Config.SetSettingAsync("jellyfin-compose-path", path);
+            _parseResult = await JellyfinService.ParseComposeFileAsync();
+        }
 
         var isError = _parseResult.ErrorMessage is not null;
         var msg = _parseResult.ErrorMessage is null
@@ -209,6 +250,7 @@
             await Config.DeleteSettingAsync("jellyfin-api-key");
             ShowMessage("API key cleared.", false);
         }
+        _apiKeyUnreadable = false;
     }
 
     private async Task SaveUserId(ChangeEventArgs e)
@@ -227,6 +269,13 @@
 
     private async Task SaveRetention()
     {
+        // min and max on the input only guide the arrows; a typed value still arrives here.
+        if (!DatabaseBackups.IsValidRetention(_retentionDays))
+        {
+            ShowMessage(DatabaseBackups.RetentionRangeMessage, true);
+            return;
+        }
+
         await Config.SetSettingAsync("jellyfin-backup-retention-days", _retentionDays.ToString());
         ShowMessage($"Backup retention set to {_retentionDays} days.", false);
     }
@@ -239,9 +288,16 @@
             ShowMessage("Backup directory cannot be empty.", true);
             return;
         }
+        // Before the comparison below: a stored folder that is not acceptable does not become so by
+        // being typed again in another way.
+        if (Explain(newPath, "backups") is { } problem)
+        {
+            ShowMessage($"Not saved. {problem}", true);
+            return;
+        }
 
         var oldPath = await DirectoryResolver.GetBackupDirectoryAsync();
-        if (string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase))
+        if (IsSameFolder(oldPath, newPath))
         {
             ShowMessage("Backups path saved.", false);
             return;
@@ -257,6 +313,8 @@
         }
 
         await Config.SetSettingAsync("jellyfin-backup-directory", newPath);
+        _backupProblem = null;
+        _backupsLeft = WhatIsLeft(oldPath, migration);
         RefreshDirectoryStats();
         ShowMessage(BuildMigrationMessage("Backups", migration), migration.FailedCount > 0);
     }
@@ -269,9 +327,14 @@
             ShowMessage("Log directory cannot be empty.", true);
             return;
         }
+        if (Explain(newPath, "logs") is { } problem)
+        {
+            ShowMessage($"Not saved. {problem}", true);
+            return;
+        }
 
         var oldPath = await DirectoryResolver.GetLogDirectoryAsync();
-        if (string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase))
+        if (IsSameFolder(oldPath, newPath))
         {
             ShowMessage("Logs path saved.", false);
             return;
@@ -285,17 +348,61 @@
         }
 
         await Config.SetSettingAsync("jellyfin-log-directory", newPath);
+        _logProblem = null;
+        _logsLeft = WhatIsLeft(oldPath, migration);
         RefreshDirectoryStats();
         ShowMessage(BuildMigrationMessage("Logs", migration), migration.FailedCount > 0);
     }
 
+    /// <summary>The same folder, however it is written: a slash at the end makes no difference,
+    /// and upper and lower case only where the system tells them apart.</summary>
+    private static bool IsSameFolder(string a, string b)
+    {
+        try
+        {
+            return string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
+        {
+            return false; // not a usable path; the move reports why
+        }
+    }
+
     private static string BuildMigrationMessage(string label, DirectoryMigrationResult result)
     {
-        if (result.MovedCount == 0 && result.FailedCount == 0)
-            return $"{label} path saved.";
-        if (result.FailedCount == 0)
-            return $"{label} path saved. Moved {result.MovedCount} files.";
-        return $"{label} path saved. Moved {result.MovedCount} files; {result.FailedCount} could not be moved (in use): {string.Join(", ", result.FailedFiles)}. Retry the Save to migrate them.";
+        var message = $"{label} path saved.";
+        if (result.MovedCount > 0) message += $" Moved {result.MovedCount} files.";
+        if (result.CopiedCount > 0) message += $" Copied {result.CopiedCount} files.";
+        if (result.FailedCount > 0) message += $" {result.FailedCount} files stayed behind.";
+        return message;
+    }
+
+    /// <summary>What is still in the old folder, or null if nothing of ours is.</summary>
+    private static LeftBehind? WhatIsLeft(string oldPath, DirectoryMigrationResult result)
+    {
+        // Files can only have been left in a folder that is there, so its path is a usable one.
+        var texts = new List<string>();
+        if (result.FailedCount > 0)
+            texts.Add($"{result.FailedCount} files could be neither moved nor copied and are only in {Path.GetFullPath(oldPath)}: "
+                + $"{string.Join(", ", result.FailedFiles)}. Control Menu no longer looks there. Move them yourself.");
+        if (result.CopiedCount > 0)
+            texts.Add($"{result.CopiedCount} files were copied, because they could not be moved. The old copies are still in {Path.GetFullPath(oldPath)}.");
+        return texts.Count == 0 ? null
+            : new LeftBehind(string.Join(" ", texts), result.FailedCount > 0 ? "alert-danger" : "alert-warning");
+    }
+
+    /// <summary>Why this folder is not acceptable and what to type instead, or null if it is.</summary>
+    private string? Explain(string path, string what)
+    {
+        if (DirectoryResolver.ProblemWith(path) is not { } problem) return null;
+
+        var where = problem.IsFull ? $"{problem.FullPath} lies" : $"\"{path}\" is not a full path. It means {problem.FullPath}";
+        if (!problem.InProgramFolder) return $"{where}. Type the full path.";
+        return $"{where}{(problem.IsFull ? "" : ", which lies")} in the program folder, and an update of Control Menu deletes what is in it. "
+            + $"Type a full path outside the program folder, such as D:\\Jellyfin\\{what}: the {what} are moved there.";
     }
 
     // Sync wrapper kept so the existing fire-and-forget call sites are unchanged; the work runs in
