@@ -107,27 +107,27 @@ public class AppConfigTests : IDisposable
     public void DataRootForWindows_WithProgramData_AppendsControlMenu()
     {
         var root = AppConfigPaths.DataRootForWindows(@"C:\ProgramData");
-        Assert.Equal(@"C:\ProgramData\ControlMenu", root);
+        Assert.Equal(Path.Combine(@"C:\ProgramData", "ControlMenu"), root);
     }
 
     [Fact]
     public void DataRootForWindows_NullProgramData_FallsBackToDefault()
     {
         var root = AppConfigPaths.DataRootForWindows(null);
-        Assert.Equal(@"C:\ProgramData\ControlMenu", root);
+        Assert.Equal(Path.Combine(@"C:\ProgramData", "ControlMenu"), root);
     }
 
     [Fact]
     public void DataRootForWindows_EmptyProgramData_FallsBackToDefault()
     {
         var root = AppConfigPaths.DataRootForWindows("");
-        Assert.Equal(@"C:\ProgramData\ControlMenu", root);
+        Assert.Equal(Path.Combine(@"C:\ProgramData", "ControlMenu"), root);
     }
 
     [Fact]
     public void DataRootForWindows_CustomProgramData_Honored()
     {
         var root = AppConfigPaths.DataRootForWindows(@"D:\Custom\ProgramData");
-        Assert.Equal(@"D:\Custom\ProgramData\ControlMenu", root);
+        Assert.Equal(Path.Combine(@"D:\Custom\ProgramData", "ControlMenu"), root);
     }
 }

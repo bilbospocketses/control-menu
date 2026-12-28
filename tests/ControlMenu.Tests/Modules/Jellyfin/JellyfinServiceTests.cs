@@ -22,12 +22,16 @@ public class JellyfinServiceTests
 
     private JellyfinService CreateService() => new(_mockExecutor.Object, _mockConfig.Object, _mockHttpFactory.Object, _mockResolver.Object, _mockDirectoryResolver.Object);
 
+    /// <summary>Matches a command given exactly these arguments, each one on its own.</summary>
+    private static IReadOnlyList<string> Args(params string[] expected) =>
+        It.Is<IReadOnlyList<string>>(actual => actual.SequenceEqual(expected));
+
     [Fact]
     public async Task GetContainerIdAsync_ParsesDockerPsOutput()
     {
         _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null))
             .ReturnsAsync("jellyfin");
-        _mockExecutor.Setup(e => e.ExecuteAsync("docker", "ps -a --filter name=^/jellyfin$ --format {{.ID}}", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", Args("ps", "-a", "--filter", "name=^/jellyfin$", "--format", "{{.ID}}"), null, default))
             .ReturnsAsync(new CommandResult(0, "a1b2c3d4e5f6\n", "", false));
 
         var service = CreateService();
@@ -41,7 +45,7 @@ public class JellyfinServiceTests
     {
         _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null))
             .ReturnsAsync("jellyfin");
-        _mockExecutor.Setup(e => e.ExecuteAsync("docker", "ps -a --filter name=^/jellyfin$ --format {{.ID}}", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", Args("ps", "-a", "--filter", "name=^/jellyfin$", "--format", "{{.ID}}"), null, default))
             .ReturnsAsync(new CommandResult(0, "", "", false));
 
         var service = CreateService();
@@ -51,9 +55,87 @@ public class JellyfinServiceTests
     }
 
     [Fact]
+    public async Task GetContainerIdAsync_ReturnsNull_WhenDockerNamesMoreThanOneContainer()
+    {
+        // Whatever comes back is stopped next, so anything but exactly one is no answer.
+        _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null)).ReturnsAsync("jellyfin");
+        var two = new CommandResult(0, "a1b2c3d4e5f6\n0f0f0f0f0f0f\n", "", false);
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", It.IsAny<string>(), null, default)).ReturnsAsync(two);
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", It.IsAny<IReadOnlyList<string>>(), null, default)).ReturnsAsync(two);
+
+        Assert.Null(await CreateService().GetContainerIdAsync());
+    }
+
+    [Fact]
+    public async Task GetContainerIdAsync_MatchesADotInTheNameLiterally()
+    {
+        // docker reads the filter as a pattern, in which a bare dot stands for any character.
+        _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null)).ReturnsAsync("jelly.fin");
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", Args("ps", "-a", "--filter", @"name=^/jelly\.fin$", "--format", "{{.ID}}"), null, default))
+            .ReturnsAsync(new CommandResult(0, "a1b2c3d4e5f6\n", "", false));
+
+        Assert.Equal("a1b2c3d4e5f6", await CreateService().GetContainerIdAsync());
+    }
+
+    [Theory]
+    [InlineData("jellyfin # main media server")]
+    [InlineData("x$ --all")]
+    [InlineData("")]
+    public async Task GetContainerIdAsync_NeverPassesDockerAStoredNameItWouldNotAccept(string stored)
+    {
+        _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null)).ReturnsAsync(stored);
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", It.IsAny<string>(), null, default))
+            .ReturnsAsync(new CommandResult(0, "a1b2c3d4e5f6\n", "", false));
+
+        Assert.Null(await CreateService().GetContainerIdAsync());
+        Assert.Empty(_mockExecutor.Invocations);
+    }
+
+    private async Task<ComposeParseResult> ParseStoredComposeAsync(string configMount, string? containerName)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var compose = Path.Combine(dir, "docker-compose.yml");
+            await File.WriteAllTextAsync(compose,
+                "services:\n  jellyfin:\n"
+                + (containerName is null ? "" : $"    container_name: {containerName}\n")
+                + $"    volumes:\n      - {(configMount == "valid" ? dir : configMount)}:/config\n");
+            _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-compose-path", null)).ReturnsAsync(compose);
+            return await CreateService().ParseComposeFileAsync();
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ParseComposeFileAsync_ClearsTheOldContainerName_WhenTheFileHasNone()
+    {
+        // Kept, the name belongs to another compose file, and its container would be stopped.
+        var result = await ParseStoredComposeAsync("valid", containerName: null);
+
+        Assert.Null(result.ErrorMessage);
+        _mockConfig.Verify(c => c.DeleteSettingAsync("jellyfin-container-name", null), Times.Once);
+        _mockConfig.Verify(c => c.SetSettingAsync("jellyfin-db-path", result.DbPath!, null), Times.Once);
+    }
+
+    [Fact]
+    public async Task ParseComposeFileAsync_ChangesNothing_WhenTheFileCannotBeUsed()
+    {
+        var result = await ParseStoredComposeAsync("./config", containerName: "other");
+
+        Assert.NotNull(result.ErrorMessage);
+        _mockConfig.Verify(c => c.SetSettingAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+        _mockConfig.Verify(c => c.DeleteSettingAsync(It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
     public async Task StopContainerAsync_StopsWithGracePeriod()
     {
-        _mockExecutor.Setup(e => e.ExecuteAsync("docker", "stop -t=15 abc123", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", Args("stop", "-t=15", "abc123"), null, default))
             .ReturnsAsync(new CommandResult(0, "abc123", "", false));
 
         var service = CreateService();
@@ -65,7 +147,7 @@ public class JellyfinServiceTests
     [Fact]
     public async Task StartContainerAsync_StartsContainer()
     {
-        _mockExecutor.Setup(e => e.ExecuteAsync("docker", "start abc123", null, default))
+        _mockExecutor.Setup(e => e.ExecuteAsync("docker", Args("start", "abc123"), null, default))
             .ReturnsAsync(new CommandResult(0, "abc123", "", false));
 
         var service = CreateService();
@@ -150,6 +232,118 @@ public class JellyfinServiceTests
         }
     }
 
+    /// <summary>Backups with the names of the next ten minutes, so that a new one finds its own
+    /// name taken, as it does when two are made inside one second.</summary>
+    private static Dictionary<string, string> TakeTheNextNames(string backupDir)
+    {
+        Directory.CreateDirectory(backupDir);
+        var now = DateTime.UtcNow;
+        var taken = Enumerable.Range(0, 600)
+            .ToDictionary(s => Path.Combine(backupDir, $"jellyfin_{now.AddSeconds(s):yyyyMMdd_HHmmss}.db"), s => $"backup {s}");
+        foreach (var (path, text) in taken) File.WriteAllText(path, text);
+        return taken;
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BackupDatabaseAsync_NeverTouchesABackupThatHasItsName(bool sourceIsGood)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "cm-test-" + Guid.NewGuid().ToString("N"));
+        var backupDir = Path.Combine(tempDir, "backups");
+        var source = Path.Combine(tempDir, "jellyfin.db");
+        var taken = TakeTheNextNames(backupDir);
+        try
+        {
+            if (sourceIsGood)
+            {
+                using var conn = OpenDb(source);
+                Exec(conn, "CREATE TABLE BaseItems (Id TEXT); INSERT INTO BaseItems VALUES ('a');");
+            }
+            else
+            {
+                File.WriteAllText(source, "this is not a sqlite database, just some bytes long enough to read");
+            }
+            _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-db-path", null)).ReturnsAsync(source);
+            _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync()).ReturnsAsync(backupDir);
+
+            var made = await CreateService().BackupDatabaseAsync();
+
+            Assert.All(taken, t => Assert.Equal(t.Value, File.Exists(t.Key) ? File.ReadAllText(t.Key) : "gone"));
+            Assert.Equal(sourceIsGood, made is not null);
+            if (made is not null) Assert.Equal(1, CountRows(made));
+            Assert.Equal(taken.Count + (sourceIsGood ? 1 : 0), DatabaseBackups.FindIn(backupDir).Count);
+            Assert.Equal(DatabaseBackups.FindIn(backupDir).Count, Directory.GetFiles(backupDir).Length);
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_ClearsWhatABrokenOffBackupLeft_AndNothingThatOnlyLooksLikeIt()
+    {
+        const string id = "0123456789abcdef0123456789abcdef";
+        string[] kept =
+        [
+            $"jellyfin_20260111_000000.db",
+            "jellyfin_20260111_000000.db.partial",       // no id: not ours
+            $"library.db.{id}.partial",                  // another program's
+            $"media-cards/Movies-20260101-000000.txt.{id}.partial",
+        ];
+
+        var left = await CleanUpAsync("5",
+        [
+            .. kept.Select(k => (k, 30)),
+            ($"jellyfin_20260101_000000.db.{id}.partial", 30),
+            ($"jellyfin_20260101_000000.db.{id}.partial-journal", 30),
+            ($"media-cards/Movies-20260101-000000.png.{id}.partial", 30),
+            ($"jellyfin_20260112_000000.db.{id}.partial", 0),   // may still be written
+        ]);
+
+        Assert.Equal([.. kept.Append($"jellyfin_20260112_000000.db.{id}.partial").Order(StringComparer.Ordinal)], left);
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_KeepsTheNewestByDate_BesideOneStampedInTheFuture()
+    {
+        // A clock that was wrong once stamps a backup 2030, and by name that stays the newest.
+        var left = await CleanUpAsync("5",
+            ("jellyfin_20300101_000000.db", 20), ("jellyfin_20260111_000000.db", 6), ("jellyfin_20260101_000000.db", 16));
+
+        Assert.Equal(["jellyfin_20260111_000000.db", "jellyfin_20300101_000000.db"], left);
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_KeepsTheRealNewest_WhenTheWrongClockDatedTheFileAheadToo()
+    {
+        // A wrong clock stamps the name and the file alike. (A negative age is a date ahead.)
+        var left = await CleanUpAsync("5",
+            ("jellyfin_20300101_000000.db", -1000), ("jellyfin_20260111_000000.db", 6), ("jellyfin_20260101_000000.db", 16));
+
+        Assert.Equal(["jellyfin_20260111_000000.db", "jellyfin_20300101_000000.db"], left);
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_DeletesNothing_WhenEveryFileIsDatedAhead()
+    {
+        string[] files = ["jellyfin_20300101_000000.db", "jellyfin_20300102_000000.db"];
+
+        Assert.Equal(files, await CleanUpAsync("5", (files[0], -1000), (files[1], -1001)));
+    }
+
+    [Theory]
+    [InlineData("999999")]
+    [InlineData("2147483647")]
+    [InlineData("99999999999")]
+    public async Task CleanupOldBackupsAsync_DeletesNothing_WhenTheStoredRetentionIsBeyondAllDates(string stored)
+    {
+        string[] files = ["jellyfin_20260101_000000.db", "jellyfin_20260111_000000.db"];
+
+        Assert.Equal(files, await CleanUpAsync(stored, (files[0], 20), (files[1], 10)));
+    }
+
     [Fact]
     public async Task PreflightDateUpdateAsync_IsEmpty_WhenEverythingIsReady()
     {
@@ -159,6 +353,7 @@ public class JellyfinServiceTests
         File.WriteAllText(dbPath, "");
         try
         {
+            _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null)).ReturnsAsync("jellyfin");
             _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-db-path", null)).ReturnsAsync(dbPath);
             _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync()).ReturnsAsync(Path.Combine(tempDir, "backups"));
 
@@ -177,6 +372,7 @@ public class JellyfinServiceTests
     [InlineData("db-path-unset", "database path is not set")]
     [InlineData("db-file-missing", "database was not found")]
     [InlineData("sqlite3-missing", "sqlite3 is not installed")]
+    [InlineData("sqlite3-foreign-file", "/cm/deps/sqlite3/version.dll belongs to another Windows account")]
     [InlineData("backup-dir-unwritable", "cannot be written")]
     public async Task PreflightDateUpdateAsync_NamesEachMissingPrecondition(string missing, string expected)
     {
@@ -187,6 +383,7 @@ public class JellyfinServiceTests
         var backupDir = Path.Combine(tempDir, "backups");
         try
         {
+            _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-container-name", null)).ReturnsAsync("jellyfin");
             _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-db-path", null)).ReturnsAsync(missing switch
             {
                 "db-path-unset" => null,
@@ -196,6 +393,9 @@ public class JellyfinServiceTests
             if (missing == "sqlite3-missing")
                 _mockResolver.Setup(r => r.ResolveAsync("jellyfin", "sqlite3", It.IsAny<CancellationToken>()))
                     .ThrowsAsync(new DependencyNotInstalledException("jellyfin", "sqlite3", "/cm/deps/sqlite3/sqlite3.exe"));
+            if (missing == "sqlite3-foreign-file")
+                _mockResolver.Setup(r => r.ResolveAsync("jellyfin", "sqlite3", It.IsAny<CancellationToken>()))
+                    .ThrowsAsync(new ForeignToolFileException("sqlite3", "/cm/deps/sqlite3/version.dll"));
             if (missing == "backup-dir-unwritable")
                 File.WriteAllText(backupDir, "a file where the folder should be");
             _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync()).ReturnsAsync(backupDir);
@@ -372,9 +572,8 @@ public class JellyfinServiceTests
         _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync())
             .ReturnsAsync(backupDir);
 
-        var testTag = Guid.NewGuid().ToString("N");
-        var oldFile = Path.Combine(backupDir, $"jellyfin_testold_{testTag}.db");
-        var newFile = Path.Combine(backupDir, $"jellyfin_testnew_{testTag}.db");
+        var oldFile = Path.Combine(backupDir, "jellyfin_20260101_000000.db");
+        var newFile = Path.Combine(backupDir, "jellyfin_20260111_000000.db");
         try
         {
             Directory.CreateDirectory(backupDir);
@@ -397,6 +596,74 @@ public class JellyfinServiceTests
             if (File.Exists(newFile)) File.Delete(newFile);
             if (Directory.Exists(backupDir)) Directory.Delete(backupDir);
         }
+    }
+
+    /// <summary>Runs the cleanup over a folder of files given as (name, age in days) and returns
+    /// the names that are left, sorted.</summary>
+    private async Task<string[]> CleanUpAsync(string retention, params (string Name, int AgeDays)[] files)
+    {
+        var backupDir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        _mockDirectoryResolver.Setup(r => r.GetBackupDirectoryAsync()).ReturnsAsync(backupDir);
+        _mockConfig.Setup(c => c.GetSettingAsync("jellyfin-backup-retention-days", null)).ReturnsAsync(retention);
+        try
+        {
+            foreach (var (name, ageDays) in files)
+            {
+                var path = Path.Combine(backupDir, name);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, name);
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-ageDays));
+            }
+
+            await CreateService().CleanupOldBackupsAsync();
+
+            return [.. Directory.GetFiles(backupDir, "*", SearchOption.AllDirectories)
+                .Select(f => Path.GetRelativePath(backupDir, f).Replace('\\', '/'))
+                .Order(StringComparer.Ordinal)];
+        }
+        finally
+        {
+            if (Directory.Exists(backupDir)) Directory.Delete(backupDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-5")]
+    public async Task CleanupOldBackupsAsync_DeletesNothing_WhenTheStoredRetentionIsBelowOneDay(string stored)
+    {
+        // Somebody who typed 0 may have meant "forever". A cutoff of now, or in the future, took
+        // every backup, the one written seconds earlier in the same run included.
+        string[] cards = [.. Enumerable.Range(1, 4).Select(i => $"media-cards/Movies-2026010{i}-000000.png")];
+
+        var left = await CleanUpAsync(stored,
+            [("jellyfin_20260101_000000.db", 20), ("jellyfin_20260111_000000.db", 0), .. cards.Select(c => (c, 9))]);
+
+        Assert.Equal(["jellyfin_20260101_000000.db", "jellyfin_20260111_000000.db", .. cards], left);
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_KeepsTheNewestDatabaseBackup_HoweverOldItIs()
+    {
+        // The cleanup also runs after a card refresh, and after an update whose backup failed.
+        // Neither adds a database backup, so going by age alone deleted the last one.
+        var left = await CleanUpAsync("5",
+            ("jellyfin_20260101_000000.db", 20), ("jellyfin_20260111_000000.db", 10));
+
+        Assert.Equal(["jellyfin_20260111_000000.db"], left);
+    }
+
+    [Fact]
+    public async Task CleanupOldBackupsAsync_LeavesDatabasesItDidNotWrite()
+    {
+        // The backup folder is the user's choice and may hold other databases, Jellyfin's own
+        // jellyfin.db among them.
+        string[] foreign = ["jellyfin.db", "jellyfin_20260101_000000 copy.db", "jellyfin_old.db", "library.db"];
+
+        var left = await CleanUpAsync("5",
+            [.. foreign.Select(f => (f, 30)), ("jellyfin_20260101_000000.db", 30), ("jellyfin_20260131_000000.db", 0)]);
+
+        Assert.Equal([.. foreign.Append("jellyfin_20260131_000000.db").Order(StringComparer.Ordinal)], left);
     }
 
     [Fact]
@@ -446,17 +713,18 @@ public class JellyfinServiceTests
 
     private void SetupStartedAt(string containerId, string startedAtIso) =>
         _mockExecutor.Setup(e => e.ExecuteAsync("docker",
-                It.Is<string>(a => a.Contains("StartedAt") && a.Contains(containerId)), null, It.IsAny<CancellationToken>()))
+                Args("inspect", "-f", "{{.State.StartedAt}}", containerId), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, startedAtIso + "\n", "", false));
 
     private void SetupHealth(string containerId, string status) =>
         _mockExecutor.Setup(e => e.ExecuteAsync("docker",
-                It.Is<string>(a => a.Contains(".State.Health") && a.Contains(containerId)), null, It.IsAny<CancellationToken>()))
+                Args("inspect", "-f", "{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}", containerId),
+                null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, status + "\n", "", false));
 
     private void SetupLogs(string containerId, string stdout) =>
         _mockExecutor.Setup(e => e.ExecuteAsync("docker",
-                It.Is<string>(a => a.StartsWith("logs") && a.Contains(containerId)), null, It.IsAny<CancellationToken>()))
+                Args("logs", "-t", "--tail", "200", containerId), null, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CommandResult(0, stdout, "", false));
 
     [Fact]
@@ -515,7 +783,7 @@ public class JellyfinServiceTests
         await CreateService().WaitForContainerReadyAsync("abc123", timeoutSeconds: 0);
 
         _mockExecutor.Verify(e => e.ExecuteAsync("docker",
-            It.Is<string>(a => a.Contains("--since")), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            It.Is<IReadOnlyList<string>>(a => a.Any(arg => arg.Contains("--since"))), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never,
             "readiness must not depend on `docker logs --since` -- it returns nothing on long-lived containers");
     }

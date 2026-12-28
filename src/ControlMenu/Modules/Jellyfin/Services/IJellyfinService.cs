@@ -28,7 +28,8 @@ public interface IJellyfinService
 
     /// <summary>
     /// Downloads a library's current card into the Jellyfin backup directory. Returns the file
-    /// written, or <c>null</c> when the library has no card to preserve.
+    /// written, or <c>null</c> when the library has no card to preserve. Throws when the card
+    /// cannot be read, so that nobody deletes it on a wrong "no card".
     /// </summary>
     Task<string?> BackupLibraryCardAsync(string libraryId, string libraryName, JellyfinApiConfig apiConfig, CancellationToken ct = default);
 

@@ -56,7 +56,7 @@ public class ArtifactVerifierChecksumTests
         var jsonl = $"{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{{\"name\":\"{assetName}\",\"digest\":{{\"sha256\":\"{sha256}\"}}}}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{}}}}";
 
         // Write artifact file named after the asset so Path.GetFileName(filePath) == assetName.
-        var file = Path.Combine(Path.GetTempPath(), assetName);
+        var file = Path.Combine(Directory.CreateTempSubdirectory("cm-t2-").FullName, assetName);
         File.WriteAllBytes(file, bytes);
         try
         {
@@ -71,7 +71,7 @@ public class ArtifactVerifierChecksumTests
             Assert.True(r.Verified);
             Assert.Equal(VerificationTier.UpstreamChecksum, r.Tier);
         }
-        finally { File.Delete(file); }
+        finally { Directory.Delete(Path.GetDirectoryName(file)!, recursive: true); }
     }
 
     [Fact]
@@ -83,7 +83,7 @@ public class ArtifactVerifierChecksumTests
         var assetName = "mylib-1.0.0-mismatch.7z";
         var jsonl = $"{{\"_type\":\"https://in-toto.io/Statement/v1\",\"subject\":[{{\"name\":\"{assetName}\",\"digest\":{{\"sha256\":\"{wrongHash}\"}}}}],\"predicateType\":\"https://slsa.dev/provenance/v1\",\"predicate\":{{}}}}";
 
-        var file = Path.Combine(Path.GetTempPath(), assetName);
+        var file = Path.Combine(Directory.CreateTempSubdirectory("cm-t2-").FullName, assetName);
         File.WriteAllBytes(file, bytes);
         try
         {
@@ -98,7 +98,7 @@ public class ArtifactVerifierChecksumTests
             Assert.False(r.Verified);
             Assert.Equal(VerificationTier.UpstreamChecksum, r.Tier);
         }
-        finally { File.Delete(file); }
+        finally { Directory.Delete(Path.GetDirectoryName(file)!, recursive: true); }
     }
 
     [Fact]
@@ -167,7 +167,7 @@ public class ArtifactVerifierChecksumTests
         // SHA256SUMS format: "<hex>  <filename>"
         var sumsBody = $"{sha256}  {assetName}\n";
 
-        var file = Path.Combine(Path.GetTempPath(), assetName);
+        var file = Path.Combine(Directory.CreateTempSubdirectory("cm-t2-").FullName, assetName);
         File.WriteAllBytes(file, bytes);
         try
         {
@@ -180,7 +180,7 @@ public class ArtifactVerifierChecksumTests
             Assert.True(r.Verified);
             Assert.Equal(VerificationTier.UpstreamChecksum, r.Tier);
         }
-        finally { File.Delete(file); }
+        finally { Directory.Delete(Path.GetDirectoryName(file)!, recursive: true); }
     }
 }
 

@@ -1,13 +1,35 @@
-using System.Runtime.Versioning;
+using System.Diagnostics;
 using ControlMenu.Common.Paths;
 using ControlMenu.Launcher.Supervisor;
 using Xunit;
 
 namespace ControlMenu.Launcher.Tests.Supervisor;
 
-[SupportedOSPlatform("windows")]
-public class PreApplyHygieneTests
+/// <summary>
+/// The programs here are a shell copied under the name adb, which waits for a line and then ends
+/// with code 7. So a program that lived through the hygiene can prove it: it still answers. Each test
+/// has a folder of its own, so no adb of anyone else is ever under the folder that is looked at.
+/// </summary>
+public sealed class PreApplyHygieneTests : IDisposable
 {
+    private const int Answered = 7;
+
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "cm-hyg-test-" + Guid.NewGuid().ToString("N"));
+    private readonly List<Process> _started = [];
+
+    public PreApplyHygieneTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        foreach (var process in _started)
+        {
+            try { process.Kill(); } catch (InvalidOperationException) { /* has ended */ }
+            process.WaitForExit();
+            process.Dispose();
+        }
+        Directory.Delete(_root, recursive: true);
+    }
+
     private sealed class StubPaths : IDataPathResolver
     {
         private readonly string _root;
@@ -24,44 +46,100 @@ public class PreApplyHygieneTests
         public string GetJellyfinBackupsDir() => Path.Combine(_root, "jellyfin-backups");
     }
 
-    [Fact]
-    public async Task RunAsync_DoesNotThrow_WhenAdbAbsent()
+    private Process StartAdb(string folder)
     {
-        // Tempdir; no adb.exe present. The hygiene should skip kill-server,
-        // run taskkill (which returns nonzero when no matching process exists,
-        // but TryRunAsync tolerates that), then settle, then return cleanly.
-        var temp = Path.Combine(Path.GetTempPath(), "cm-hyg-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temp);
-        try
+        var windows = OperatingSystem.IsWindows();
+        var directory = Directory.CreateDirectory(Path.Combine(_root, folder)).FullName;
+        var adb = Path.Combine(directory, windows ? "adb.exe" : "adb");
+        File.Copy(windows ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/bash", adb);
+
+        var start = new ProcessStartInfo(adb)
         {
-            var paths = new StubPaths(temp);
-            var ex = await Record.ExceptionAsync(() => PreApplyHygiene.RunAsync(paths));
-            Assert.Null(ex);
-        }
-        finally
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            CreateNoWindow = true,
+            WorkingDirectory = _root,
+        };
+        if (windows)
         {
-            Directory.Delete(temp, recursive: true);
+            start.Arguments = $"/d /c \"set /p line= & exit {Answered}\"";
         }
+        else
+        {
+            start.ArgumentList.Add("-c");
+            start.ArgumentList.Add($"read line; exit {Answered}");
+        }
+
+        var process = Process.Start(start)!;
+        _started.Add(process);
+        return process;
+    }
+
+    private static void AssertStillAnswers(Process process)
+    {
+        process.StandardInput.WriteLine("go");
+        process.WaitForExit();
+        Assert.Equal(Answered, process.ExitCode);
     }
 
     [Fact]
-    public async Task RunAsync_RespondsToCancellation()
+    public async Task RunAsync_EndsOurOwnAdb_AndLeavesAnotherOneAlone()
     {
-        // Pre-cancelled token: hygiene swallows OperationCanceledException internally
-        // and must still return without throwing.
-        var temp = Path.Combine(Path.GetTempPath(), "cm-hyg-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temp);
-        try
-        {
-            var paths = new StubPaths(temp);
-            using var cts = new CancellationTokenSource();
-            cts.Cancel();
-            var ex = await Record.ExceptionAsync(() => PreApplyHygiene.RunAsync(paths, cts.Token));
-            Assert.Null(ex);
-        }
-        finally
-        {
-            Directory.Delete(temp, recursive: true);
-        }
+        var ours = StartAdb(Path.Combine("dependencies", "platform-tools"));
+        var other = StartAdb("android-studio");
+
+        await PreApplyHygiene.RunAsync(new StubPaths(_root));
+
+        Assert.True(ours.HasExited, "our own adb still runs");
+        Assert.NotEqual(Answered, ours.ExitCode);
+        AssertStillAnswers(other);
+    }
+
+    [Fact]
+    public async Task RunAsync_DoesNotThrow_WhenAdbAbsent()
+    {
+        // Neither a program of ours nor the folder it would lie in.
+        Assert.False(Directory.Exists(new StubPaths(_root).GetDependenciesDir()));
+
+        var ex = await Record.ExceptionAsync(() => PreApplyHygiene.RunAsync(new StubPaths(_root)));
+
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async Task RunAsync_Canceled_EndsNothing()
+    {
+        var ours = StartAdb(Path.Combine("dependencies", "platform-tools"));
+        var other = StartAdb("android-studio");
+
+        await PreApplyHygiene.RunAsync(new StubPaths(_root), new CancellationToken(canceled: true));
+
+        AssertStillAnswers(ours);
+        AssertStillAnswers(other);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFolderWhoseNameOnlyBeginsLikeOurs_IsNotOurs()
+    {
+        var other = StartAdb("dependencies-old");
+
+        await PreApplyHygiene.RunAsync(new StubPaths(_root));
+
+        AssertStillAnswers(other);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RunAsync_AnAdbWhosePathCannotBeRead_IsLeftAlone(bool throws)
+    {
+        var unknown = StartAdb(Path.Combine("dependencies", "platform-tools"));
+
+        await PreApplyHygiene.RunAsync(
+            new StubPaths(_root),
+            _ => throws ? throw new UnauthorizedAccessException("made up") : null,
+            CancellationToken.None);
+
+        AssertStillAnswers(unknown);
     }
 }

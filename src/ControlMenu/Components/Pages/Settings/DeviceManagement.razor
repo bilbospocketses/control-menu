@@ -121,7 +121,7 @@
 
 @if (_showForm)
 {
-    <DeviceForm Model="_formDevice" IsEdit="_isEditing" @bind-Pin="_formPin" OnSave="SaveDevice" OnCancel="CloseForm" />
+    <DeviceForm Model="_formDevice" IsEdit="_isEditing" @bind-Pin="_formPin" PinUnreadable="_formPinUnreadable" OnSave="SaveDevice" OnCancel="CloseForm" />
 }
 
 @if (_showScanModal)
@@ -179,6 +179,8 @@
         Name = "", MacAddress = "", ModuleId = "android-devices"
     };
     private string _formPin = "";
+    private string _formPinAtOpening = "";
+    private bool _formPinUnreadable;
     private bool _showDeleteConfirm;
     private ControlMenu.Data.Entities.Device? _deleteTarget;
     private bool _showDeleteAllConfirm;
@@ -260,7 +262,8 @@
         {
             Name = "", MacAddress = "", ModuleId = "android-devices"
         };
-        _formPin = "";
+        _formPin = _formPinAtOpening = "";
+        _formPinUnreadable = false;
         _isEditing = false;
         _showForm = true;
     }
@@ -280,7 +283,8 @@
             LastSeen = device.LastSeen,
             Metadata = device.Metadata
         };
-        _formPin = await Config.GetSecretAsync($"device-pin-{device.Id}") ?? "";
+        _formPin = _formPinAtOpening = await Config.GetSecretAsync($"device-pin-{device.Id}") ?? "";
+        _formPinUnreadable = await Config.IsSecretUnreadableAsync($"device-pin-{device.Id}");
         _isEditing = true;
         _showForm = true;
     }
@@ -305,14 +309,19 @@
 
             await LoadDevices();
 
-            // Save or clear the PIN as an encrypted secret
-            var savedDevice = isEdit ? _formDevice : _devices.FirstOrDefault(d => d.MacAddress == _formDevice.MacAddress);
-            if (savedDevice is not null && !string.IsNullOrEmpty(_formPin))
-                await Config.SetSecretAsync($"device-pin-{savedDevice.Id}", _formPin);
-            else if (savedDevice is not null && string.IsNullOrEmpty(_formPin))
-                // Clearing the PIN: delete the secret row, not write an empty plaintext setting
-                // (which would leave a stale, non-secret empty row behind).
-                await Config.DeleteSettingAsync($"device-pin-{savedDevice.Id}");
+            // Save or clear the PIN as an encrypted secret, but only if the field was changed: a PIN that could
+            // not be read left it empty by itself, and another page may have saved a newer one.
+            // AddDeviceAsync has given a new device its Id. Its MAC would not do: another device can have the same.
+            if (_formPin != _formPinAtOpening)
+            {
+                if (!string.IsNullOrEmpty(_formPin))
+                    await Config.SetSecretAsync($"device-pin-{_formDevice.Id}", _formPin);
+                else
+                    // Clearing the PIN: delete the secret row, not write an empty plaintext setting
+                    // (which would leave a stale, non-secret empty row behind).
+                    await Config.DeleteSettingAsync($"device-pin-{_formDevice.Id}");
+                await LoadDevices(); // once more, for the mark in the column "PIN?"
+            }
 
             // A newly added device claims its MAC from the discovery panel —
             // drop the matching row so the user doesn't see the same device

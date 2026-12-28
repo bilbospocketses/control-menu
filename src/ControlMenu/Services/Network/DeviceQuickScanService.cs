@@ -48,7 +48,8 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
         // 3. Walk the mDNS hits. Registered devices: update IP/port in-place (no
         //    Discovered entry). Unregistered devices: merge into the panel
         //    (preserving non-mDNS entries from a prior Full Scan, respecting dismissed).
-        var devicesByMac = registered.ToDictionary(d => d.MacAddress, d => d, StringComparer.OrdinalIgnoreCase);
+        //    A lookup, because the same device can be registered twice; each entry is updated.
+        var devicesByMac = registered.ToLookup(d => d.MacAddress, StringComparer.OrdinalIgnoreCase);
 
         var merged = new List<DiscoveredDevice>(_handler.Discovered);
         var mergedKeys = new HashSet<string>(
@@ -62,17 +63,21 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
         foreach (var m in mdnsResults)
         {
             var mac = arpMap.TryGetValue(m.IpAddress, out var x) ? x : null;
-            if (mac is not null && devicesByMac.TryGetValue(mac, out var registeredDevice))
+            if (mac is not null && devicesByMac.Contains(mac))
             {
-                await _devices.UpdateLastSeenAsync(registeredDevice.Id, m.IpAddress);
-                if (registeredDevice.AdbPort != m.Port)
+                foreach (var registeredDevice in devicesByMac[mac])
                 {
-                    registeredDevice.AdbPort = m.Port;
-                    await _devices.UpdateDeviceAsync(registeredDevice);
-                    portUpdated++;
+                    // The port first: UpdateDeviceAsync saves the whole copy, its old address too.
+                    if (registeredDevice.AdbPort != m.Port)
+                    {
+                        registeredDevice.AdbPort = m.Port;
+                        await _devices.UpdateDeviceAsync(registeredDevice);
+                        portUpdated++;
+                    }
+                    await _devices.UpdateLastSeenAsync(registeredDevice.Id, m.IpAddress);
+                    registeredDevice.LastKnownIp = m.IpAddress; // read again in step 5
+                    if (coveredRegistered.Add(registeredDevice.Id)) updated++;
                 }
-                coveredRegistered.Add(registeredDevice.Id);
-                updated++;
                 continue;
             }
 
@@ -96,6 +101,7 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
             if (ip is not null)
             {
                 await _devices.UpdateLastSeenAsync(device.Id, ip);
+                device.LastKnownIp = ip;
                 updated++;
             }
         }
@@ -103,7 +109,7 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
         // 5. Drop any carried-over Discovered rows whose device is now registered. The seed list
         //    (_handler.Discovered) is never re-checked against the registered set as we merge, so
         //    without this a device registered after a prior scan resurfaces as a ghost here.
-        var registeredMacs = devicesByMac.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var registeredMacs = devicesByMac.Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var registeredIps = registered
             .Where(d => !string.IsNullOrEmpty(d.LastKnownIp))
             .Select(d => d.LastKnownIp!)

@@ -22,13 +22,13 @@ public class ArtifactVerifierAuthenticodeTests
     };
 
     [Fact]
-    public async Task ValidGoogleSignature_Verified()
+    public void ValidGoogleSignature_Verified()
     {
         var file = TempFile();
         try
         {
             var v = new ArtifactVerifier(new FakeInspector(new(true, true, "CN=Google LLC")), new HttpClient());
-            var r = await v.VerifyAsync(file, AdbDep(), "37.0.0", default);
+            var r = v.VerifySignatures([file], AdbDep());
             Assert.True(r.Verified);
             Assert.Equal(VerificationTier.Authenticode, r.Tier);
         }
@@ -36,13 +36,13 @@ public class ArtifactVerifierAuthenticodeTests
     }
 
     [Fact]
-    public async Task WrongSigner_HardFail()
+    public void WrongSigner_HardFail()
     {
         var file = TempFile();
         try
         {
             var v = new ArtifactVerifier(new FakeInspector(new(true, true, "CN=Evil Corp")), new HttpClient());
-            var r = await v.VerifyAsync(file, AdbDep(), "37.0.0", default);
+            var r = v.VerifySignatures([file], AdbDep());
             Assert.False(r.Verified);
             Assert.Equal(VerificationTier.Authenticode, r.Tier);
         }
@@ -50,13 +50,13 @@ public class ArtifactVerifierAuthenticodeTests
     }
 
     [Fact]
-    public async Task Unsigned_FallsThroughToUnverified()
+    public void Unsigned_FallsThroughToUnverified()
     {
         var file = TempFile();
         try
         {
             var v = new ArtifactVerifier(new FakeInspector(new(false, false, null)), new HttpClient());
-            var r = await v.VerifyAsync(file, AdbDep(), "37.0.0", default);
+            var r = v.VerifySignatures([file], AdbDep());
             Assert.Equal(VerificationTier.Unverified, r.Tier);
         }
         finally { File.Delete(file); }

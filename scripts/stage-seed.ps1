@@ -7,6 +7,7 @@
 #           platform-tools/     adb.exe + DLLs
 #           sqlite3/            sqlite3.exe
 #           go2rtc/             go2rtc.exe
+#           and one each for ImageMagick, vtracer and potrace
 #
 # Run standalone:        pwsh scripts/stage-seed.ps1
 # Wired into CI release: .github/workflows/release.yml (between dotnet publish

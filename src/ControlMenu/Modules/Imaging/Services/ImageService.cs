@@ -28,6 +28,16 @@ public class ImageService : IImageService
         "png", "jpg", "jpeg", "webp", "avif", "tiff", "bmp", "gif", "ico"
     };
 
+    // The formats above that hold one picture. Given several, magick writes out-0, out-1 and so on
+    // instead of the one file asked for.
+    private static readonly HashSet<string> OnePictureFormats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "png", "jpg", "jpeg", "bmp"
+    };
+
+    /// <summary>Whether a conversion to this format uses only the first picture of a file.</summary>
+    public static bool HoldsOnePicture(string format) => OnePictureFormats.Contains(format);
+
     private readonly ICommandExecutor _executor;
     private readonly IDependencyPathResolver _resolver;
     private readonly IDataPathResolver _paths;
@@ -62,8 +72,9 @@ public class ImageService : IImageService
 
             // -quality applies to lossy encoders (JPG/WebP/AVIF); lossless coders ignore it
             // harmlessly. magick infers the target format from the out.<ext> name.
+            var source = HoldsOnePicture(ext) ? $"{inputPath}[0]" : inputPath;
             await InvokeMagickAsync(
-                [..LimitFlags, inputPath, "-quality", quality.ToString(CultureInfo.InvariantCulture), outputPath], ct);
+                [..LimitFlags, source, "-quality", quality.ToString(CultureInfo.InvariantCulture), outputPath], ct);
 
             return await File.ReadAllBytesAsync(outputPath, ct);
         }
@@ -96,8 +107,24 @@ public class ImageService : IImageService
             var outputPath = Path.Combine(workDir, $"out.{ext}");
             await File.WriteAllBytesAsync(inputPath, input, ct);
 
+            // A frame of an animation is often only the part that changes, at its place in the
+            // picture. Resized to a size in pixels, each part would grow to that size and lose its
+            // place. -coalesce makes whole frames first. Never for a TIFF: its pages are pictures
+            // of their own and may differ in size.
+            //
+            // Where a GIF has no see-through color, magick would fill the picture around a first frame
+            // that does not cover it. -alpha set keeps that see-through, as a browser shows it.
+            string[] wholeFrames = ext switch
+            {
+                "gif" => ["-alpha", "set", "-coalesce"],
+                "webp" => ["-coalesce"],
+                _ => [],
+            };
+            // Saved whole, every frame of a GIF costs as much as the picture. This keeps only the
+            // part that changes, at its place, and takes out no frame.
+            string[] onlyWhatChanges = ext is "gif" ? ["-layers", "OptimizeFrame"] : [];
             await InvokeMagickAsync(
-                [..LimitFlags, inputPath, "-resize", geometry, outputPath], ct);
+                [..LimitFlags, inputPath, ..wholeFrames, "-resize", geometry, ..onlyWhatChanges, outputPath], ct);
 
             return await File.ReadAllBytesAsync(outputPath, ct);
         }
@@ -214,12 +241,13 @@ public class ImageService : IImageService
             var inputPath = Path.Combine(workDir, "in.png");
             var outputPath = Path.Combine(workDir, "out.png"); // always PNG -- needs an alpha channel
             await File.WriteAllBytesAsync(inputPath, input, ct);
+            var firstFrame = $"{inputPath}[0]"; // a PNG holds one picture, and the seed was set in the first
 
             // Sample the seed pixel's colour as text (e.g. "srgba(255,255,255,1)"). identify
             // reads PNG and writes to stdout -- allowed by policy. The %[pixel:...] expression is
             // a single argv token (ArgumentList quotes it verbatim), as is the seed colour later.
             var seedResult = await InvokeMagickAsync(
-                ["identify", "-format", $"%[pixel:p{{{options.SeedX},{options.SeedY}}}]", inputPath], ct);
+                ["identify", "-format", $"%[pixel:p{{{options.SeedX},{options.SeedY}}}]", firstFrame], ct);
             var seedColor = seedResult.StandardOutput.Trim();
             if (seedColor.Length == 0)
                 throw new ImagingException("Could not sample the seed pixel colour");
@@ -228,7 +256,7 @@ public class ImageService : IImageService
             // colour (fully transparent) for the floodfill operator. Each flag/value is a discrete
             // token; the seed colour (parentheses+commas) is one ArgumentList element.
             var fuzz = $"{fuzzPct.ToString(CultureInfo.InvariantCulture)}%";
-            List<string> args = [..LimitFlags, inputPath, "-alpha", "set", "-fuzz", fuzz];
+            List<string> args = [..LimitFlags, firstFrame, "-alpha", "set", "-fuzz", fuzz];
             if (options.Contiguous)
             {
                 // Contiguous: flood the connected region matching the seed colour starting at the seed.
@@ -390,10 +418,12 @@ public class ImageService : IImageService
             await File.WriteAllBytesAsync(inputPath, input, ct);
 
             // %w=width %h=height %m=format code (e.g. PNG) %A=alpha/matte state. The whole format
-            // template is one argv token (it was a single quoted argument before).
-            var result = await InvokeMagickAsync(["identify", "-format", "%w %h %m %A", inputPath], ct);
+            // template is one argv token (it was a single quoted argument before). magick prints it
+            // once per frame; \n (which magick itself expands) puts each on a line of its own.
+            var result = await InvokeMagickAsync(["identify", "-format", @"%w %h %m %A\n", inputPath], ct);
 
-            var parts = result.StandardOutput.Trim().Split(' ');
+            var frames = result.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parts = (frames.FirstOrDefault() ?? "").Split(' ');
             if (parts.Length < 4)
                 throw new ImagingException($"Unexpected identify output: '{result.StandardOutput.Trim()}'");
 
@@ -408,7 +438,8 @@ public class ImageService : IImageService
                 Height: int.Parse(parts[1]),
                 Format: parts[2],
                 HasAlpha: hasAlpha,
-                SizeBytes: input.LongLength);
+                SizeBytes: input.LongLength,
+                Frames: frames.Length);
         }
         finally
         {

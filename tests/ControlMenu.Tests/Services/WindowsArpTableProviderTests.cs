@@ -2,7 +2,8 @@ using ControlMenu.Services;
 
 namespace ControlMenu.Tests.Services;
 
-public class WindowsArpTableProviderTests
+/// <summary>How the rows of Windows' table are read. Reading the real table: WindowsArpTableProviderTests.Windows.cs.</summary>
+public partial class WindowsArpTableProviderTests
 {
     [Fact]
     public void MapRows_MapsAddressMacAndType()
@@ -31,13 +32,5 @@ public class WindowsArpTableProviderTests
         uint addr = BitConverter.ToUInt32([10, 0, 0, 1], 0);
         var rows = new[] { (addr, new byte[] { 0, 0, 0, 0, 0, 0 }, 0, 1) }; // dwPhysAddrLen 0 → incomplete
         Assert.Empty(WindowsArpTableProvider.MapRows(rows));
-    }
-
-    [Fact]
-    public void Read_OnWindows_MarshalsWithoutThrowing()
-    {
-        if (!OperatingSystem.IsWindows()) return; // P/Invoke smoke — exercises the real GetIpNetTable
-        var entries = WindowsArpTableProvider.Read();
-        Assert.NotNull(entries); // may be empty on a sparse runner, but must marshal without throwing
     }
 }

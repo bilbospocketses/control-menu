@@ -10,8 +10,7 @@ namespace ControlMenu.Tests.Modules.Imaging;
 /// IN-PROCESS via Svg.Skia (managed, no magick) — the security stance keeps SVG out
 /// of magick's parser entirely. magick is only reached for the "ico" output path,
 /// where the already-rasterized PNG is bundled via <see cref="ImageService.ConvertToIcoAsync"/>.
-/// So only the ico test is gated on <see cref="ImageServiceFixture.MagickAvailable"/>;
-/// the pure-render tests run unconditionally.
+/// So only the ico test needs magick.
 ///
 /// ICO header layout asserted by the ico test (see also ImageService.IconTests.cs):
 ///   offset 0 (uint16 LE): reserved, must be 0
@@ -61,11 +60,9 @@ public class ImageServiceRasterizeSvgTests
         Assert.Equal(SKEncodedImageFormat.Png, codec.EncodedFormat);
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task RasterizeSvgAsync_Ico_ProducesValidIco()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var options = new RasterizeOptions { Sizes = [32, 64, 128], OutputFormat = "ico" };
 
         byte[] ico = await _fx.Service.RasterizeSvgAsync(Utf8(FullCoverSvg), options);

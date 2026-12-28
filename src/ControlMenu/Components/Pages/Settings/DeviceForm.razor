@@ -43,6 +43,10 @@
             <input type="password" class="form-control" value="@Pin"
                    @oninput="OnPinInput" placeholder="PIN" />
             <div class="form-hint">Stored encrypted. Used to unlock the device remotely via ADB.</div>
+            @if (PinUnreadable)
+            {
+                <div class="form-hint" style="color: var(--danger-color);">@ControlMenu.Services.UnreadableSecret.Notice("PIN")</div>
+            }
         </div>
 
         <p class="required-legend"><span class="required-asterisk">*</span> Required field</p>
@@ -71,6 +75,9 @@
 
     [Parameter]
     public EventCallback<string> PinChanged { get; set; }
+
+    [Parameter]
+    public bool PinUnreadable { get; set; }
 
     [Parameter]
     public EventCallback OnCancel { get; set; }

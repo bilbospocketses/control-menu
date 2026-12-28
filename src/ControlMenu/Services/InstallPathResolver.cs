@@ -42,7 +42,7 @@ internal static class InstallPathResolver
         return string.IsNullOrEmpty(parent) || !Directory.Exists(parent);
     }
 
-    private static bool IsUnder(string path, string root)
+    public static bool IsUnder(string path, string root)
     {
         var fullPath = Path.GetFullPath(path);
         var fullRoot = Path.GetFullPath(root);

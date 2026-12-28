@@ -133,6 +133,44 @@ public class RtspProbeClientTests
     }
 
     [Fact]
+    public async Task DescribeAsync_KeepsTheQuery()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var request = "";
+        var serverTask = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync();
+            using var stream = client.GetStream();
+            request = await ReadHeadersAsync(stream, default);
+            await stream.WriteAsync(Encoding.ASCII.GetBytes("RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n"));
+        });
+
+        var result = await _sut.DescribeAsync(
+            $"rtsp://127.0.0.1:{port}/cam/realmonitor?channel=1&subtype=0", Timeout.InfiniteTimeSpan, default);
+        await serverTask;
+
+        Assert.StartsWith($"DESCRIBE rtsp://127.0.0.1:{port}/cam/realmonitor?channel=1&subtype=0 RTSP/1.0\r\n", request);
+        Assert.True(result.Success);
+    }
+
+    [Theory]
+    [InlineData("rtsp://192.168.1.50/stream1", 554)]
+    [InlineData("rtsp://192.168.1.50:8554/stream1", 8554)]
+    public void PortOf_Is554_WhenTheUrlNamesNone(string url, int expected) =>
+        Assert.Equal(expected, RtspProbeClient.PortOf(new Uri(url)));
+
+    [Fact]
+    public async Task DescribeAsync_Fails_WithoutThrowing_WhenTheUrlIsInvalid()
+    {
+        var result = await _sut.DescribeAsync("not a url", Timeout.InfiniteTimeSpan, default);
+
+        Assert.False(result.Success);
+        Assert.Equal(0, result.StatusCode);
+    }
+
+    [Fact]
     public async Task DescribeAsync_Returns401_OnUnauthorized()
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

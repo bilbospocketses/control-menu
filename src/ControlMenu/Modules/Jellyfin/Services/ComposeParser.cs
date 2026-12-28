@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace ControlMenu.Modules.Jellyfin.Services;
 
 public record ComposeParseResult(
@@ -6,7 +8,7 @@ public record ComposeParseResult(
     string? DbPath,
     string? ErrorMessage);
 
-public static class ComposeParser
+public static partial class ComposeParser
 {
     // A docker-compose.yml is a small text file; cap the read so a pathological or hostile
     // file can't be slurped whole into memory.
@@ -39,101 +41,59 @@ public static class ComposeParser
             return new(null, null, null, $"Cannot read file: {ex.Message}");
         }
 
-        // Track per-service state to avoid matching wrong service's container_name/volumes
-        string? containerName = null;
-        string? configHostPath = null;
-        string? currentServiceContainer = null;
-        string? currentServiceConfig = null;
-        bool inVolumes = false;
-        bool inServices = false;
-
-        foreach (var rawLine in lines)
+        IReadOnlyList<ComposeService> services;
+        try
         {
-            var line = rawLine.Trim();
-            if (line.Length == 0 || line.StartsWith('#')) continue;
-
-            // Top-level "services:" key
-            if (rawLine == "services:" || rawLine.StartsWith("services:"))
-            {
-                inServices = true;
-                inVolumes = false;
-                continue;
-            }
-
-            // Exit services block on another top-level key (no indentation)
-            if (inServices && !rawLine.StartsWith(" ") && !rawLine.StartsWith("\t") && line.EndsWith(':'))
-            {
-                inServices = false;
-                inVolumes = false;
-            }
-
-            // Detect service-level keys (2-space or 1-tab indent, e.g. "  jellyfin:")
-            if (inServices && (rawLine.StartsWith("  ") || rawLine.StartsWith("\t")) &&
-                !rawLine.StartsWith("    ") && !rawLine.StartsWith("\t\t") &&
-                line.EndsWith(':') && !line.StartsWith('-'))
-            {
-                // New service block — save any previous service's data if it had /config
-                if (currentServiceConfig is not null)
-                {
-                    containerName = currentServiceContainer;
-                    configHostPath = currentServiceConfig;
-                }
-                currentServiceContainer = null;
-                currentServiceConfig = null;
-                inVolumes = false;
-                continue;
-            }
-
-            if (line.StartsWith("container_name:"))
-            {
-                currentServiceContainer = line["container_name:".Length..].Trim().Trim('"', '\'');
-            }
-
-            if (line == "volumes:")
-            {
-                inVolumes = true;
-                continue;
-            }
-
-            if (inVolumes && !rawLine.StartsWith(" ") && !rawLine.StartsWith("\t") && line.Length > 0 && !line.StartsWith("-"))
-            {
-                inVolumes = false;
-            }
-
-            if (inVolumes && line.StartsWith("-"))
-            {
-                var mount = line[1..].Trim().Trim('"', '\'');
-                var colonIdx = FindMountSeparator(mount);
-                if (colonIdx > 0)
-                {
-                    var hostSide = mount[..colonIdx];
-                    // Split on ':' to strip options like :ro, :rw
-                    var containerSide = mount[(colonIdx + 1)..].Split(':')[0];
-                    if (containerSide == "/config")
-                    {
-                        currentServiceConfig = hostSide;
-                    }
-                }
-            }
+            services = ComposeServices.Read(lines);
+        }
+        catch (FormatException ex)
+        {
+            return new(null, null, null, $"The compose file cannot be read with certainty, {ex.Message}");
         }
 
-        // Save last service
-        if (currentServiceConfig is not null)
-        {
-            containerName = currentServiceContainer;
-            configHostPath = currentServiceConfig;
-        }
+        // /config is common: of several services with one, only a service called Jellyfin will do.
+        // And if a Jellyfin has none that can be seen, another service's folder is not its own.
+        var candidates = services.Where(s => s.MountsConfig).ToList();
+        if (candidates.Count == 0)
+            return new(null, null, null, "No volume mount to /config found in compose file");
+        if (services.Any(s => s.IsCalledJellyfin))
+            candidates = candidates.Where(s => s.IsCalledJellyfin).ToList();
+        if (candidates.Count == 0)
+            return new(null, null, null, "The Jellyfin service in the compose file has no volume mount to /config");
+        if (candidates.Count > 1)
+            return new(null, null, null,
+                $"More than one service in the compose file could be Jellyfin: {string.Join(", ", candidates.Select(s => s.Name))}");
 
-        if (configHostPath is null)
-            return new(containerName, null, null, "No volume mount to /config found in compose file");
+        var service = candidates[0];
+        if (service.ConfigUnreadable || service.ConfigHostPath is not { } configHostPath)
+            return new(null, null, null,
+                $"The volume mount to /config of \"{service.Name}\" is not in the form \"- /host/folder:/config\"");
+
+        var containerName = service.ContainerName;
+        if (containerName is null && service.Inherits)
+            return new(null, null, null,
+                $"\"{service.Name}\" takes settings from elsewhere, so its container name is not certain. Add a container_name to it");
 
         if (!IsValidHostPath(configHostPath))
-            return new(containerName, null, null,
+            return new(null, null, null,
                 $"Unsupported /config host path (must be a fully-qualified path with no quotes or control characters): {configHostPath}");
+
+        if (containerName is not null && !IsValidContainerName(containerName))
+            return new(null, null, null,
+                $"Unsupported container_name (use the plain name, with letters, digits and _ . - only): {containerName}");
 
         var dbPath = Path.Combine(configHostPath, "data", "jellyfin.db");
         return new(containerName, configHostPath, dbPath, null);
     }
+
+    /// <summary>
+    /// Docker's own rule for container names. The name goes into a docker filter, and whatever that
+    /// finds is stopped, so nothing that could widen the search gets through.
+    /// </summary>
+    public static bool IsValidContainerName(string name) => ContainerName().IsMatch(name);
+
+    [GeneratedRegex(@"\A[a-zA-Z0-9][a-zA-Z0-9_.-]+\z")]
+    private static partial Regex ContainerName();
 
     /// <summary>
     /// The /config host path flows to <see cref="Path.Combine(string,string,string)"/> and the
@@ -154,22 +114,5 @@ public static class ComposeParser
         foreach (var c in path)
             if (char.IsControl(c)) return false;
         return Path.IsPathFullyQualified(path);
-    }
-
-    private static int FindMountSeparator(string mount)
-    {
-        // Find the colon that separates host:container (not the Windows drive letter colon)
-        for (int i = 1; i < mount.Length - 1; i++)
-        {
-            if (mount[i] == ':' && mount[i + 1] == '/')
-            {
-                // Skip Windows drive letter (e.g., C:/)
-                if (i == 1 && char.IsLetter(mount[0]))
-                    continue;
-                return i;
-            }
-        }
-        // No ":<path>" found — don't use LastIndexOf as it matches option colons (:ro, :rw)
-        return -1;
     }
 }

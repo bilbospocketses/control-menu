@@ -17,16 +17,13 @@ namespace ControlMenu.Launcher.Supervisor;
 /// closes the last handle, the job destructs, and Windows terminates every
 /// process in it. Job membership inherits, so grandchildren are captured too.
 ///
-/// Graceful exit is the exception: <see cref="ReleaseKillOnClose"/> clears the
-/// flag before the launcher exits so Velopack's Update.exe grandchild (spawned
-/// to swap the package AFTER the launcher exits) is not terminated mid-extract.
-/// Hard-kill paths skip that call, so the kernel's kill-on-close stays the
-/// safety net for them.
+/// That holds for an update too. Only the child is ever put into the job, never
+/// the launcher itself. Velopack's Update.exe is started by the launcher, so it
+/// is not in the job and lives on when the launcher ends, while every helper of
+/// the old version ends with it.
 ///
 /// Lifetime: hold the instance for the launcher's whole run (Program owns it,
-/// ChildSupervisor adopts the child into it). On the graceful path call
-/// <see cref="ReleaseKillOnClose"/> then dispose — the job dissolves harmlessly.
-/// On abnormal termination the OS closes the handle and kill-on-close fires.
+/// ControlMenuProcess adopts the child into it) and never release the limit.
 /// Construction/operation failures are logged and surfaced as null/false; the
 /// launcher keeps running (graceful degradation) rather than refusing to start.
 /// </summary>
@@ -91,30 +88,7 @@ public sealed class JobObject : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Clear KILL_ON_JOB_CLOSE so that — when the launcher exits and its last
-    /// handle closes — the job dissolves WITHOUT killing its remaining members
-    /// (notably Velopack's Update.exe during an apply). Returns true when the
-    /// flag was cleared, false (logged) on kernel failure. Idempotent.
-    /// </summary>
-    public bool ReleaseKillOnClose()
-    {
-        if (_handle == IntPtr.Zero)
-        {
-            return false;
-        }
-
-        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-        info.BasicLimitInformation.LimitFlags = 0; // no kill-on-close, no other limits
-        if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info,
-                Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
-        {
-            LauncherLogger.Error($"job_object: ReleaseKillOnClose SetInformationJobObject failed (win32 {Marshal.GetLastWin32Error()})");
-            return false;
-        }
-        return true;
-    }
-
+    /// <summary>Closes the job. Windows ends every process that is still in it.</summary>
     public void Dispose()
     {
         if (_handle != IntPtr.Zero)

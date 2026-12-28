@@ -23,9 +23,9 @@ public sealed class HookFlag
 ///
 /// Phase 1 deliberate deltas:
 /// - HandleInstall: noop+log. data_root creation handled by IDataPathResolver
-///   bootstrap (Task 6); ACL grant handled by InstallAcl.EnsureWritable
-///   (called from Program.cs); skeleton app-config.json deferred to Phase 3
-///   install-as-service.
+///   bootstrap (Task 6); no ACL grant, the program folder stays writable for
+///   administrators only (OldWriteGrant); skeleton app-config.json deferred to
+///   Phase 3 install-as-service.
 /// - HandleUpdated: noop+log. Servy CLI invocations land in Phase 3.
 /// - HandleUninstall: noop+log. Servy + tray helper cleanup land in Phase 3.
 /// - HandleObsolete: identical to upstream (log + return 0; must not block swap).
@@ -100,10 +100,10 @@ public static class VelopackHookDispatcher
     private static int HandleInstall(IDataPathResolver paths, string? version)
     {
         // Phase 1 delta: noop+log. Upstream writes skeleton config.json + grants
-        // ACL on data_root + install_root. CM defers all three:
+        // ACL on data_root + install_root. CM does none of the three here:
         //   - data_root creation: handled by IDataPathResolver bootstrap in Program.cs (Task 6).
-        //   - install-root ACL grant: handled by InstallAcl.EnsureWritable in launcher's
-        //     first-run path (Task 10 wires this).
+        //   - install-root ACL grant: none. Only administrators write into the program
+        //     folder; Update.exe asks for those rights itself (see OldWriteGrant).
         //   - skeleton app-config.json: deferred to Phase 3 install-as-service flow.
         LauncherLogger.Info($"hook(install): version={version}; install_root={paths.GetInstallRoot()} (Phase 1: noop)");
         return 0;

@@ -6,12 +6,12 @@ namespace ControlMenu.Tests.Modules.Imaging;
 
 /// <summary>
 /// Integration tests for <see cref="ImageService.RemoveBackgroundAsync"/>. These drive the
-/// REAL bundled magick.exe (via <see cref="ImageServiceFixture"/>) under our hardened
+/// real magick (via <see cref="ImageServiceFixture"/>) under our hardened
 /// policy.xml, which DENIES the MVG coder — so the implementation must use the
 /// <c>-floodfill</c>/<c>-transparent</c> OPERATORS (not <c>-draw "... floodfill"</c>, which
-/// compiles to MVG and is policy-blocked). We build a known image in-process with SkiaSharp
-/// (opaque white background, solid red center square), run removal, then decode the output
-/// PNG with <see cref="SKBitmap.Decode"/> and assert real per-pixel alpha:
+/// compiles to MVG and is policy-blocked). We build a known image (opaque white background,
+/// solid red center square), run removal, then decode the output PNG with
+/// <see cref="SKBitmap.Decode"/>, not with magick itself, and assert real per-pixel alpha:
 ///   * the seeded background pixel becomes fully transparent (alpha == 0)
 ///   * the differently-coloured center stays opaque (alpha != 0)
 ///
@@ -34,48 +34,22 @@ public class ImageServiceRemoveBackgroundTests
     /// The white is contiguous (the red square is an island), so a corner-seeded contiguous
     /// flood reaches the whole border without touching the red center.
     /// </summary>
-    private static byte[] CreateWhiteBgRedCenter()
-    {
-        var info = new SKImageInfo(Size, Size, SKColorType.Rgba8888, SKAlphaType.Premul);
-        using var bitmap = new SKBitmap(info);
-        using (var canvas = new SKCanvas(bitmap))
-        {
-            canvas.Clear(SKColors.White);
-            using var paint = new SKPaint { Color = SKColors.Red, IsAntialias = false, Style = SKPaintStyle.Fill };
-            canvas.DrawRect(new SKRect(SquareLo, SquareLo, SquareHi, SquareHi), paint);
-            canvas.Flush();
-        }
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        return data.ToArray();
-    }
+    private static byte[] CreateWhiteBgRedCenter() => TestImages.CreatePng(Size, Size, (x, y) =>
+        x is >= SquareLo and < SquareHi && y is >= SquareLo and < SquareHi
+            ? TestImages.Color.PureRed
+            : TestImages.Color.White);
 
     /// <summary>
     /// Two disjoint white regions split by a full-width red band, so the corner-seeded
     /// contiguous flood can reach only the top region. Top band y in [0, 20); red band
     /// y in [20, 44); bottom band y in [44, 64). Used by the non-contiguous test.
     /// </summary>
-    private static byte[] CreateDisjointWhiteBands()
-    {
-        var info = new SKImageInfo(Size, Size, SKColorType.Rgba8888, SKAlphaType.Premul);
-        using var bitmap = new SKBitmap(info);
-        using (var canvas = new SKCanvas(bitmap))
-        {
-            canvas.Clear(SKColors.White);
-            using var paint = new SKPaint { Color = SKColors.Red, IsAntialias = false, Style = SKPaintStyle.Fill };
-            canvas.DrawRect(new SKRect(0, 20, Size, 44), paint); // full-width red band
-            canvas.Flush();
-        }
-        using var image = SKImage.FromBitmap(bitmap);
-        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-        return data.ToArray();
-    }
+    private static byte[] CreateDisjointWhiteBands() => TestImages.CreatePng(Size, Size, (_, y) =>
+        y is >= 20 and < 44 ? TestImages.Color.PureRed : TestImages.Color.White);
 
-    [SkippableFact]
+    [Fact]
     public async Task RemoveBackgroundAsync_Contiguous_MakesSeededBackgroundTransparent()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var src = CreateWhiteBgRedCenter();
 
         byte[] output = await _fx.Service.RemoveBackgroundAsync(src, new BackgroundRemoveOptions
@@ -99,11 +73,9 @@ public class ImageServiceRemoveBackgroundTests
         Assert.Equal(SKColors.Red.Red, center.Red);
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task RemoveBackgroundAsync_NonContiguous_ClearsAllMatchingRegions()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var src = CreateDisjointWhiteBands();
 
         byte[] output = await _fx.Service.RemoveBackgroundAsync(src, new BackgroundRemoveOptions
@@ -124,11 +96,9 @@ public class ImageServiceRemoveBackgroundTests
         Assert.NotEqual(0, bmp.GetPixel(32, 32).Alpha);
     }
 
-    [SkippableFact]
+    [Fact]
     public async Task RemoveBackgroundAsync_OutOfBoundsSeed_Throws()
     {
-        Skip.IfNot(_fx.MagickAvailable, "magick not installed");
-
         var src = CreateWhiteBgRedCenter();
 
         await Assert.ThrowsAsync<ArgumentException>(

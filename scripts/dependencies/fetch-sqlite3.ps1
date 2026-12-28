@@ -4,6 +4,8 @@
 . "$PSScriptRoot\_Fetcher.ps1"
 
 # ---- Pinned constants (bump together) --------------------------------------
+# With another version here, a copy of the old one that an earlier first start left half done looks like
+# an update to SeedHydrator, and stays as it is.
 $Version    = '3.53.0'
 $VersionTag = '3530000'  # sqlite.org uses 3xxYYzz packed form: 3.53.0 -> 3530000
 $Url        = "https://sqlite.org/2026/sqlite-tools-win-x64-$VersionTag.zip"

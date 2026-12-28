@@ -26,7 +26,9 @@ public class AndroidDevicesModule : IToolModule
                 ? "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
                 : "https://dl.google.com/android/repository/platform-tools-latest-linux.zip",
             VersionCheckUrl = "https://dl.google.com/android/repository/repository2-3.xml",
-            VersionCheckPattern = @"path=""platform-tools"".*?<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>",
+            // Only the stable channel (channel-0): the list also has previews, and may name one first.
+            // The major, minor, micro and channel must be of one entry. update-dependency-hashes.ps1 has the same text.
+            VersionCheckPattern = @"path=""platform-tools""(?:(?!</remotePackage>).)*?<major>(\d+)</major>\s*<minor>(\d+)</minor>\s*<micro>(\d+)</micro>(?:(?!</remotePackage>).)*?<channelRef ref=""channel-0""/>",
             DownloadUrlTemplate = OperatingSystem.IsWindows()
                 ? "https://dl.google.com/android/repository/platform-tools_r{version}-win.zip"
                 : "https://dl.google.com/android/repository/platform-tools_r{version}-linux.zip",

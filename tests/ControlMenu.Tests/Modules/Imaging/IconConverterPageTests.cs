@@ -1,8 +1,8 @@
 using Bunit;
+using ControlMenu.Common.Paths;
 using ControlMenu.Modules.Imaging.Pages;
 using ControlMenu.Modules.Imaging.Services;
 using ControlMenu.Modules.Imaging.Services.Options;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using ControlMenu.Tests.TestHelpers;
@@ -12,26 +12,23 @@ namespace ControlMenu.Tests.Modules.Imaging;
 /// <summary>
 /// bUnit tests for the Icon Converter page. Render smokes assert the shell + the size checkboxes;
 /// the temp-file accounting test drives the page in path mode (a real source file on disk, so it
-/// never touches the JS file picker), points WebRootPath at a throwaway directory, and asserts the
+/// never touches the JS file picker), points the data folder at a throwaway directory, and asserts the
 /// page's /temp download copies don't accumulate across conversions and are cleared on Dispose.
 /// </summary>
 public class IconConverterPageTests : BunitContext, IDisposable
 {
     private readonly Mock<IImageService> _svc = new();
-    private readonly string _webRoot;
+    private readonly string _root;
 
     public IconConverterPageTests()
     {
-        // Convert publishes a /temp download copy under WebRootPath, so point it at a real
+        // Convert publishes a /temp download copy in the data folder, so point it at a real
         // throwaway directory the test owns and cleans up.
-        _webRoot = Path.Combine(Path.GetTempPath(), "cm-icon-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_webRoot);
-
-        var env = new Mock<IWebHostEnvironment>();
-        env.SetupGet(e => e.WebRootPath).Returns(_webRoot);
+        _root = Path.Combine(Path.GetTempPath(), "cm-icon-tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(_root);
 
         Services.AddSingleton(_svc.Object);
-        Services.AddSingleton(env.Object);
+        Services.AddSingleton<IDataPathResolver>(new TestPathResolver(_root));
 
         // OnAfterRenderAsync probes for the File System Access API. False = path mode (the text-box
         // input), which keeps these tests off the JS file picker.
@@ -65,7 +62,7 @@ public class IconConverterPageTests : BunitContext, IDisposable
     {
         // Path mode: a real source file on disk, converted twice. ConvertToIcoAsync is mocked, so
         // the returned bytes are opaque — only the /temp download-copy accounting matters here.
-        var srcDir = Path.Combine(_webRoot, "src");
+        var srcDir = Path.Combine(_root, "src");
         Directory.CreateDirectory(srcDir);
         var srcPath = Path.Combine(srcDir, "logo.png");
         File.WriteAllBytes(srcPath, [1, 2, 3, 4]);
@@ -77,7 +74,7 @@ public class IconConverterPageTests : BunitContext, IDisposable
         // Path mode renders the path text-box; typing the path sets the source.
         cut.Find("input.form-control").Change(srcPath);
 
-        var tempDir = Path.Combine(_webRoot, "temp");
+        var tempDir = Path.Combine(_root, "temp", "web");
 
         // First convert → exactly one download web-copy.
         cut.Find("button.btn-primary").Click();
@@ -105,7 +102,7 @@ public class IconConverterPageTests : BunitContext, IDisposable
 
     public new void Dispose()
     {
-        try { if (Directory.Exists(_webRoot)) Directory.Delete(_webRoot, recursive: true); } catch { }
+        try { if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true); } catch { }
         base.Dispose();
     }
 }

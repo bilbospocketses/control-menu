@@ -4,13 +4,20 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.3.1</Version>
-    <AssemblyVersion>1.3.1.0</AssemblyVersion>
-    <FileVersion>1.3.1.0</FileVersion>
+    <Version>1.3.2</Version>
+    <AssemblyVersion>1.3.2.0</AssemblyVersion>
+    <FileVersion>1.3.2.0</FileVersion>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="ControlMenu.Tests" />
+  </ItemGroup>
+
+  <!-- Only for a test build: -p:CmUpdateFeed=<folder or http(s) address> makes the update button look
+       there instead of on GitHub. Compiled in, so that no setting can redirect an installed copy.
+       A release never sets it. -->
+  <ItemGroup Condition="'$(CmUpdateFeed)' != ''">
+    <AssemblyMetadata Include="CmUpdateFeed" Value="$(CmUpdateFeed)" />
   </ItemGroup>
 
   <ItemGroup>

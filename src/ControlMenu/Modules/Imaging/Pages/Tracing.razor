@@ -3,6 +3,7 @@
 @using ControlMenu.Modules.Imaging.Services
 @using ControlMenu.Modules.Imaging.Services.Options
 @inject ITracingService Svc
+@inject IImageService Images
 @inject IJSRuntime JS
 
 <PageTitle>Tracing</PageTitle>
@@ -30,7 +31,7 @@
             <input type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
-            <div class="form-hint">File System Access API not available in this browser. Type the full path instead.</div>
+            <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
@@ -93,7 +94,7 @@
 
             <div class="form-group">
                 <label class="form-label">Filter Speckle: @_colorFilterSpeckle px</label>
-                <input type="number" min="0" max="128" step="1" class="form-control" style="max-width:120px;"
+                <input type="number" min="0" max="@MaxFilterSpeckle" step="1" class="form-control" style="max-width:120px;"
                        value="@_colorFilterSpeckle" @oninput="OnColorFilterSpeckleChanged" />
                 <div class="form-hint">Discard patches smaller than this many pixels.</div>
             </div>
@@ -198,6 +199,10 @@
             <i class="bi bi-check-circle-fill" style="color:var(--success-color); font-size:1.2rem;"></i>
             <div>
                 <strong>@_resultMessage</strong>
+                @if (_frameNotice is not null)
+                {
+                    <div>@_frameNotice</div>
+                }
                 @if (_savedPath is not null)
                 {
                     <div style="margin-top:0.25rem; font-size:0.85rem; color:var(--text-secondary);">
@@ -223,6 +228,7 @@
     private string _colorColorMode = "color";
     private string _colorHierarchical = "stacked";
     private string _colorMode = "spline";
+    private const int MaxFilterSpeckle = 16; // the bundled vtracer 0.6.4 stops with an error above it
     private int _colorFilterSpeckle = 4;
     private int _colorColorPrecision = 6;
     private int _colorPathPrecision = 8;
@@ -237,6 +243,7 @@
     private bool _tracing;
     private string? _error;
     private string? _resultMessage;
+    private string? _frameNotice;
     private string? _savedPath;
     private string? _downloadUrl;
     private string? _outFileName;
@@ -265,7 +272,7 @@
 
     private void OnColorFilterSpeckleChanged(ChangeEventArgs e)
     {
-        if (int.TryParse(e.Value?.ToString(), out var v)) _colorFilterSpeckle = Math.Clamp(v, 0, 128);
+        if (int.TryParse(e.Value?.ToString(), out var v)) _colorFilterSpeckle = Math.Clamp(v, 0, MaxFilterSpeckle);
     }
 
     private void OnColorColorPrecisionChanged(ChangeEventArgs e)
@@ -372,6 +379,8 @@
 
             _outFileName = $"{baseName}.svg";
 
+            _frameNotice = (await Images.GetInfoAsync(sourceBytes))?.FirstFrameNotice;
+
             // Run the matching tracer to get SVG bytes.
             var svgBytes = _engine == "color"
                 ? await Svc.TraceColorAsync(sourceBytes, new TraceColorOptions
@@ -422,9 +431,9 @@
                 var source = _sourcePath.Trim();
                 var sourceDir = Path.GetDirectoryName(source)!;
                 var targetPath = Path.Combine(sourceDir, _outFileName);
-                await File.WriteAllBytesAsync(targetPath, svgBytes);
+                _savedPath = await OutputFile.WriteNewAsync(targetPath, svgBytes);
+                _outFileName = Path.GetFileName(_savedPath);
                 _resultMessage = "Image traced successfully.";
-                _savedPath = targetPath;
             }
         }
         catch (ArgumentException ex)

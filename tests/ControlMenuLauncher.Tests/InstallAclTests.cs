@@ -4,8 +4,8 @@ using Xunit;
 
 namespace ControlMenu.Launcher.Tests;
 
-// InstallAcl wraps Windows ACL APIs, so these call sites are Windows-only by construction.
-// CI runs on windows-latest; declaring the platform is what stops CA1416 firing on every build.
+// They run on Linux too: InstallAcl finds out by writing a file. It is declared for Windows, and
+// declaring that here as well is what stops CA1416 firing on every build.
 [SupportedOSPlatform("windows")]
 public class InstallAclTests : IDisposable
 {

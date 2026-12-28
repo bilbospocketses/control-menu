@@ -88,6 +88,22 @@ public class CameraServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task SetCredentialsAsync_NotifiesOnce_AfterBothSecretsAreStored()
+    {
+        // go2rtc's config is rebuilt on this notification, so it must not come before the password.
+        var id = Guid.NewGuid();
+        var calls = new List<string>();
+        _config.Setup(c => c.SetSecretAsync(It.IsAny<string>(), It.IsAny<string>(), "cameras"))
+            .Callback((string key, string _, string? _) => calls.Add(key))
+            .Returns(Task.CompletedTask);
+        _notifier.Setup(n => n.NotifyChanged()).Callback(() => calls.Add("notify"));
+
+        await _sut.SetCredentialsAsync(id, "admin", "new");
+
+        Assert.Equal([$"camera-{id:N}-username", $"camera-{id:N}-password", "notify"], calls);
+    }
+
+    [Fact]
     public async Task UpdateLastSeenAsync_BumpsTimestamp()
     {
         var saved = await _sut.AddAsync(NewCamera(), "u", "p");

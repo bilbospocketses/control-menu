@@ -12,8 +12,9 @@ namespace ControlMenu.Modules.Imaging.Services;
 /// Local-Dependencies-Only rule. magick (also bundled under the same "imaging" module) is
 /// used only as the format normalizer feeding potrace, never to parse SVG.
 ///
-/// Pipelines (flags verified empirically against the staged 0.6.4 / 1.16 binaries):
+/// Pipelines (flags verified empirically against vtracer 0.6.4 and 1.1.0, and potrace 1.16):
 ///   * Color:      vtracer --input in.png --output out.svg --colormode color [knobs]
+///                 (from 1.0 on: --clustering color-cluster)
 ///   * Monochrome: magick "in.png" -colorspace Gray -threshold N% "mid.bmp"
 ///                 potrace --svg --turdsize n --alphamax a [--longcurve] [--invert]
 ///                         --output out.svg "mid.bmp"
@@ -69,22 +70,30 @@ public class TracingService : ITracingService
             var svgPath = Path.Combine(workDir, "out.svg");
             await File.WriteAllBytesAsync(rawPath, input, ct);
 
-            await InvokeMagickAsync([..MagickLimitFlags, rawPath, pngPath], ct);
+            // [0]: a PNG holds one picture. Given several, magick would write in-0.png, in-1.png.
+            await InvokeMagickAsync([..MagickLimitFlags, $"{rawPath}[0]", pngPath], ct);
 
-            // colormode is constrained to the two values vtracer accepts; everything else maps
+            // vtracer 1.0 renamed four options and refuses the old names. The bundled one is older, but
+            // Settings > Dependencies offers the newer, so the installed one is asked which it knows.
+            var help = (await InvokeTracerAsync(VtracerName, ["--help"], ct)).StandardOutput;
+            string Known(string oldName, string newName) => help.Contains(oldName, StringComparison.Ordinal) ? oldName : newName;
+
+            // The color mode is constrained to the two values vtracer accepts; everything else maps
             // 1:1 to a verified vtracer flag. Each flag and its value is a discrete argv token.
             // Numbers are invariant-culture so a non-US locale never emits a comma vtracer rejects.
+            var colorFlag = Known("--colormode", "--clustering");
             var colorMode = NormalizeColorMode(options.ColorMode);
+            if (colorMode == "color" && colorFlag == "--clustering") colorMode = "color-cluster";
             string[] args =
             [
                 "--input", pngPath,
                 "--output", svgPath,
-                "--colormode", colorMode,
+                colorFlag, colorMode,
                 "--hierarchical", NormalizeHierarchical(options.Hierarchical),
                 "--mode", NormalizeMode(options.Mode),
-                "--filter_speckle", options.FilterSpeckle.ToString(CultureInfo.InvariantCulture),
-                "--color_precision", options.ColorPrecision.ToString(CultureInfo.InvariantCulture),
-                "--path_precision", options.PathPrecision.ToString(CultureInfo.InvariantCulture),
+                Known("--filter_speckle", "--filter-speckle"), options.FilterSpeckle.ToString(CultureInfo.InvariantCulture),
+                Known("--color_precision", "--color-precision"), options.ColorPrecision.ToString(CultureInfo.InvariantCulture),
+                Known("--path_precision", "--path-precision"), options.PathPrecision.ToString(CultureInfo.InvariantCulture),
             ];
 
             await InvokeTracerAsync(VtracerName, args, ct);
@@ -117,10 +126,11 @@ public class TracingService : ITracingService
             // because policy.xml allows BMP and denies PNM. -threshold turns the greymap pure B/W
             // so potrace's tracing is deterministic w.r.t. our Threshold knob rather than potrace's
             // internal 0.5 blacklevel guess. Threshold is a 0-1 fraction -> percent for magick.
+            // [0]: a BMP holds one picture, as above.
             var pct = (Math.Clamp(options.Threshold, 0.0, 1.0) * 100.0)
                 .ToString("0.###", CultureInfo.InvariantCulture);
             await InvokeMagickAsync(
-                [..MagickLimitFlags, rawPath, "-colorspace", "Gray", "-threshold", $"{pct}%", bmpPath], ct);
+                [..MagickLimitFlags, $"{rawPath}[0]", "-colorspace", "Gray", "-threshold", $"{pct}%", bmpPath], ct);
 
             // Step 2: potrace traces the BMP to SVG. --longcurve only appears when curve
             // optimization is disabled; --invert only when requested. Numbers invariant-culture.

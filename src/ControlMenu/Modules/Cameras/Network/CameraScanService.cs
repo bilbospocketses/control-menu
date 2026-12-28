@@ -72,45 +72,56 @@ public class CameraScanService : ICameraScanService
             if (Phase == ScanPhase.Scanning) return;
             Phase = ScanPhase.Scanning;
         }
-        lock (_hitsLock) _hits.Clear();
-        _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var sw = Stopwatch.StartNew();
-
-        Emit(new CameraScanStartedEvent(subnets.Select(s => s.Normalized).ToList()));
-
-        var arpEntries = await _networkDiscovery.GetArpTableAsync(_cts.Token);
-        // Local, not a mutable instance field: the ONVIF and TCP branches run concurrently and read
-        // this map, so passing an immutable local avoids a shared-field data race across scans.
-        var arpByIp = arpEntries
-            .GroupBy(e => e.IpAddress)
-            .ToDictionary(g => g.Key, g => g.First().MacAddress, StringComparer.OrdinalIgnoreCase);
-
-        using var scope = _scopeFactory.CreateScope();
-        var cameraService = scope.ServiceProvider.GetRequiredService<ICameraService>();
-        var existingByIp = (await cameraService.GetAllAsync())
-            .ToDictionary(c => c.IpAddress, c => c.Id);
-        var seenIps = new ConcurrentDictionary<string, byte>();
-
-        var onvifTask = RunOnvifBranchAsync(subnets, arpByIp, existingByIp, seenIps, cameraService, _cts.Token);
-        var tcpTask = includeRtspSweep
-            ? RunTcpSweepAsync(subnets, arpByIp, existingByIp, seenIps, cameraService, _cts.Token)
-            : Task.CompletedTask;
-
-        await Task.WhenAll(onvifTask, tcpTask);
-
-        sw.Stop();
-        if (_cts.Token.IsCancellationRequested)
+        try
         {
-            lock (_scanLock) Phase = ScanPhase.Idle;
-            Emit(new CameraScanCancelledEvent());
-            return;
+            lock (_hitsLock) _hits.Clear();
+            _cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+            Emit(new CameraScanStartedEvent(subnets.Select(s => s.Normalized).ToList()));
+
+            var arpEntries = await _networkDiscovery.GetArpTableAsync(_cts.Token);
+            // Local, not a mutable instance field: the ONVIF and TCP branches run concurrently and read
+            // this map, so passing an immutable local avoids a shared-field data race across scans.
+            var arpByIp = arpEntries
+                .GroupBy(e => e.IpAddress)
+                .ToDictionary(g => g.Key, g => g.First().MacAddress, StringComparer.OrdinalIgnoreCase);
+
+            using var scope = _scopeFactory.CreateScope();
+            var cameraService = scope.ServiceProvider.GetRequiredService<ICameraService>();
+            // Grouped, because several cameras can have one address: the channels of a recorder.
+            var existingByIp = (await cameraService.GetAllAsync())
+                .GroupBy(c => c.IpAddress)
+                .ToDictionary(g => g.Key, g => g.First().Id);
+            var seenIps = new ConcurrentDictionary<string, byte>();
+
+            var onvifTask = RunOnvifBranchAsync(subnets, arpByIp, existingByIp, seenIps, cameraService, _cts.Token);
+            var tcpTask = includeRtspSweep
+                ? RunTcpSweepAsync(subnets, arpByIp, existingByIp, seenIps, cameraService, _cts.Token)
+                : Task.CompletedTask;
+
+            await Task.WhenAll(onvifTask, tcpTask);
+            _cts.Token.ThrowIfCancellationRequested();
         }
+        catch (Exception ex)
+        {
+            // Whatever ends a scan early, the next one can run and the pages stop showing this one.
+            // Read before the phase goes back: from then on _cts can belong to the next scan.
+            var canceled = ex is OperationCanceledException && _cts is { IsCancellationRequested: true };
+            lock (_scanLock) Phase = ScanPhase.Idle;
+            Emit(new CameraScanCanceledEvent());
+            if (canceled) return;
+            throw;
+        }
+        sw.Stop();
+        // Read before the phase goes to Complete: from then on the next scan can clear the hits.
+        var hits = Hits;
+        var onvifCount = hits.Count(h => h.IsOnvif);
+        var rtspCount = hits.Count - onvifCount;
 
         // Terminal phase writes go through _scanLock too, so the next StartScanAsync's guarded read
         // has a happens-before edge with them (the lock release publishes the write).
         lock (_scanLock) Phase = ScanPhase.Complete;
-        var onvifCount = Hits.Count(h => h.IsOnvif);
-        var rtspCount = Hits.Count(h => !h.IsOnvif);
         _logger.LogInformation(
             "Camera scan ({Mode}): {Subnets} subnet(s), {OnvifHits} ONVIF, {RtspHits} RTSP-only, {Duration}",
             includeRtspSweep ? "full" : "onvif-only",

@@ -11,9 +11,11 @@
 <policymap>
   <!-- Control Menu Imaging Tools policy override.
        Deny all formats by default, then explicitly allow the v1 allowlist.
-       Read-only allowed for SVG (our pipeline reads via Svg.Skia, not magick MSVG). -->
+       Read-only allowed for SVG (our pipeline reads via Svg.Skia, not magick MSVG).
+       Since 7.1.2-38 the module that handles a format needs its name here as well: ICON is that of ICO.
+       The others have the name of a format in the list. -->
   <policy domain="coder" rights="none" pattern="*" />
-  <policy domain="coder" rights="read|write" pattern="{PNG,JPG,JPEG,WEBP,AVIF,TIFF,HEIC,BMP,GIF,ICO}" />
+  <policy domain="coder" rights="read|write" pattern="{PNG,JPG,JPEG,WEBP,AVIF,TIFF,HEIC,BMP,GIF,ICO,ICON}" />
   <policy domain="coder" rights="read" pattern="SVG" />
   <!-- Deny known-CVE-historical coder formats explicitly even if the wildcard above
        would have done it (defense in depth). -->

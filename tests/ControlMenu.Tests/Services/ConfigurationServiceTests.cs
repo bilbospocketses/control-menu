@@ -2,6 +2,7 @@ using ControlMenu.Data;
 using ControlMenu.Services;
 using ControlMenu.Tests.Data;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace ControlMenu.Tests.Services;
 
@@ -15,7 +16,7 @@ public class ConfigurationServiceTests : IDisposable
         _dbFactory = TestDbContextFactory.CreateFactory();
         var provider = DataProtectionProvider.Create("ControlMenu-Tests");
         var secretStore = new SecretStore(provider);
-        _service = new ConfigurationService(_dbFactory, secretStore);
+        _service = new ConfigurationService(_dbFactory, secretStore, NullLogger<ConfigurationService>.Instance);
     }
 
     public void Dispose() => _dbFactory.Dispose();

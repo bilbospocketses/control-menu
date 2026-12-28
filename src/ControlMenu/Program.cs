@@ -1,3 +1,4 @@
+using ControlMenu;
 using ControlMenu.Data;
 using ControlMenu.Modules.Cameras;
 using ControlMenu.Modules.Cameras.Migrations;
@@ -50,15 +51,7 @@ ControlMenu.Services.DepsRootHolder.Path = dataPathResolver.GetDependenciesDir()
 
 builder.Configuration["DependenciesRoot"] = dataPathResolver.GetDependenciesDir();
 
-// Blazor Server
-builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents()
-    .AddHubOptions(options =>
-    {
-        // Icon Converter ships image bytes (base64) over the SignalR circuit;
-        // default 32KB cap rejects anything but a tiny image.
-        options.MaximumReceiveMessageSize = 32 * 1024 * 1024; // 32 MB
-    });
+builder.Services.AddControlMenuPages();
 
 // Control Menu application services. Every CM-owned registration lives in a
 // testable IServiceCollection extension so the full graph can be built and
@@ -78,21 +71,16 @@ builder.Services.Configure<HostOptions>(options =>
 
 var app = builder.Build();
 
-if (!app.Environment.IsDevelopment())
-{
-    app.UseExceptionHandler("/Error");
-}
-
-app.UseStaticFiles();
-app.UseAntiforgery();
-app.MapRazorComponents<ControlMenu.Components.App>()
-    .AddInteractiveServerRenderMode();
+app.UseControlMenuPages();
 
 // Auto-apply migrations on startup
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
     db.Database.Migrate();
+
+    // Before the pages can start a job: whatever is still queued or running ended with the last run.
+    await scope.ServiceProvider.GetRequiredService<IBackgroundJobService>().FailInterruptedJobsAsync();
 
     var purge = scope.ServiceProvider.GetRequiredService<PurgeLegacyCameraSettingsMigration>();
     await purge.RunAsync();
@@ -123,6 +111,9 @@ var cameraNotifier = app.Services.GetRequiredService<ICameraChangeNotifier>();
 var cameraNavScopeFactory = app.Services.GetRequiredService<IServiceScopeFactory>();
 cameraNotifier.CamerasChanged += () =>
     _ = Task.Run(() => CamerasModule.RefreshEnabledNavAsync(cameraNavScopeFactory, app.Logger));
+
+// Read the launcher's note about the last update, once per start. Settings → General shows the result.
+app.Services.GetRequiredService<ControlMenu.Services.Update.AppUpdateResult>().ReadNote();
 
 // Resolve this BEFORE RunAsync. UpdateApplyState is a singleton, so holding the reference across
 // shutdown is fine — resolving it afterwards is not: the provider is already disposed by then and

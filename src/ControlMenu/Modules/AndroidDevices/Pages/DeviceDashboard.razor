@@ -123,7 +123,6 @@ else
     private bool _connected;
     private bool _busy;
     private bool _hasPin;
-    private string? _pin;
     private int _screenW = 9;
     private int _screenH = 20;
 
@@ -159,8 +158,7 @@ else
 
             if (_device is not null)
             {
-                _pin = await Config.GetSecretAsync($"device-pin-{_device.Id}");
-                _hasPin = !string.IsNullOrEmpty(_pin);
+                _hasPin = !string.IsNullOrEmpty(await Config.GetSecretAsync($"device-pin-{_device.Id}"));
             }
 
             if (_device?.LastKnownIp is not null)
@@ -252,12 +250,19 @@ else
 
     private Task UnlockDevice()
     {
-        if (_device is null || string.IsNullOrEmpty(Ip) || string.IsNullOrEmpty(_pin)) return Task.CompletedTask;
-        var pin = _pin;
+        if (_device is null || string.IsNullOrEmpty(Ip)) return Task.CompletedTask;
+        var key = $"device-pin-{_device.Id}";
         return DashboardGuard.RunAsync(
             b => _busy = b,
             async () =>
             {
+                // Read now, not when the page was opened: a wrong PIN counts as a try on the device.
+                var pin = await Config.GetSecretAsync(key);
+                if (string.IsNullOrEmpty(pin))
+                {
+                    Notice.Show($"No PIN can be read for this {Noun}. Nothing was sent.", "status-warning", "bi-exclamation-triangle");
+                    return;
+                }
                 await AdbService.UnlockWithPinAsync(Ip, Port, pin);
                 Notice.Show($"{Noun} unlocked.", "status-success", "bi-unlock");
             },

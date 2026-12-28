@@ -22,11 +22,11 @@ Control Menu replaces a collection of PowerShell scripts with a cross-platform w
 
 - **Android Devices** &mdash; Connect, reboot, toggle power/screensaver, manage ADB settings, and screen mirror Google TVs and Android phones via [ws-scrcpy-web](https://github.com/bilbospocketses/ws-scrcpy-web). mDNS-based network discovery with one-click Add for unregistered devices and auto-classification (phone / tablet / TV / watch) via an ADB shell probe.
 - **Android Power Tools** &mdash; ws-scrcpy-web's full home page embedded in an iframe at `/android-power-tools`. Direct access to the power-user workflows not duplicated in the Devices module: shell (xterm), file browser, stream configuration, network scan + manual-add, and dependency updater. Theme syncs bidirectionally with the iframe via `postMessage` (ws-scrcpy-web v0.1.24-beta.5+). Because the two apps are different origins, ws-scrcpy-web refuses to be framed until it is asked: the page detects the refusal before rendering and offers **Request permission**, which raises a prompt in ws-scrcpy-web; approving there grants this origin and the iframe loads (embed handshake: ws-scrcpy-web v0.1.30-beta.83+).
-- **Cameras** &mdash; View LTS/Hikvision CCTV cameras via [go2rtc](https://github.com/AlexxIT/go2rtc) RTSP-to-browser streaming. Configurable camera count with encrypted credential storage. go2rtc is auto-installed and updated via the dependency manager.
+- **Cameras** &mdash; View LTS/Hikvision CCTV cameras via [go2rtc](https://github.com/AlexxIT/go2rtc) RTSP-to-browser streaming. Configurable camera count. The logins are encrypted in the settings; go2rtc needs them as plain text and gets them in its own file. On Windows an installed Control Menu closes the folder of that file to other accounts; the [Technical Guide](docs/TECHNICAL_GUIDE.md) ("Who may open the data folder") names the exceptions. go2rtc is auto-installed and updated via the dependency manager.
 - **Jellyfin Media Server** &mdash; Database date updates, cast & crew image refresh (background worker with resume support), My Media card regeneration (back up → delete → let Jellyfin rebuild → wait for the card, with rollback on failure and a per-library Restore), Docker container management, automated backups with configurable retention
 - **Imaging Tools** &mdash; Six image utilities backed by bundled [ImageMagick](https://imagemagick.org), [vtracer](https://github.com/visioncortex/vtracer), and [potrace](https://potrace.sourceforge.net/) plus the in-process [Svg.Skia](https://www.nuget.org/packages/Svg.Skia) NuGet: **Icon Converter** (image → multi-size `.ico`), **Format Converter** (PNG/JPG/WEBP/AVIF/TIFF/BMP/GIF), **Image Resize** (pixel / percentage / max-fit), **SVG Rasterize** (SVG → PNG/ICO via Svg.Skia, in-process), **Magic Wand** (click-to-remove background with a live SkiaSharp preview and an authoritative ImageMagick render), and **Tracing** (raster → SVG: color via vtracer, monochrome via potrace).
 - **Utilities** &mdash; Windows Zone.Identifier file unblocker
-- **Dependency Management** &mdash; Auto-installs and updates ADB, sqlite3, go2rtc, ImageMagick, vtracer, and potrace to a self-contained `dependencies/` folder. Configurable install paths per tool. Version checks via the GitHub API, direct-URL scraping, or — for a pinned dependency such as potrace — the version in its download URL. Every download is integrity-verified before it is extracted or run (pinned SHA-256 → upstream checksum → Authenticode, falling back to an explicit confirmation prompt for unsigned assets). Services are automatically stopped before binary updates and restarted after. Docker and ws-scrcpy-web are externally managed (configured in Settings → General).
+- **Dependency Management** &mdash; Auto-installs and updates ADB, sqlite3, go2rtc, ImageMagick, vtracer, and potrace to a self-contained `dependencies/` folder. Configurable install paths per tool. Version checks via the GitHub API, direct-URL scraping, or — for a pinned dependency such as potrace — the version in its download URL. Every download is integrity-verified before anything in it is run (pinned SHA-256 → upstream checksum → Authenticode, falling back to an explicit confirmation prompt for unsigned assets). Services are automatically stopped before binary updates and restarted after. Docker and ws-scrcpy-web are externally managed (configured in Settings → General).
 
 ## Features
 
@@ -44,7 +44,13 @@ Control Menu replaces a collection of PowerShell scripts with a cross-platform w
 
 ### Install (Windows, end users)
 
-Download the latest **`ControlMenu-*.msi`** from the [Releases page](https://github.com/bilbospocketses/control-menu/releases) and run it. It installs per-machine to `C:\Program Files\ControlMenu\`, manages its own runtime dependencies, and updates in place via **Settings → General → Check for updates**. The steps below are for running from source.
+Download the latest **`ControlMenu-*.msi`** from the [Releases page](https://github.com/bilbospocketses/control-menu/releases) and run it. It installs per-machine to `C:\Program Files\ControlMenu\`, manages its own runtime dependencies, and updates in place via **Settings → General → Check for updates**. To run it from source instead, see **Prerequisites** and **Run**.
+
+### Removing it
+
+Uninstall Control Menu in Windows under **Settings → Apps**. This removes the program folder with everything in it, so move backups you keep in there somewhere else first.
+
+Your data stays in `C:\ProgramData\ControlMenu`: settings, saved passwords, cameras, logs, downloaded tools and, unless you chose another folder, the Jellyfin backups. To clear that too, move the backups you want to keep, then delete the folder.
 
 ### Prerequisites
 
@@ -67,7 +73,7 @@ Open http://localhost:5159 in your browser. The first-run wizard will guide you 
 dotnet test
 ```
 
-823 tests covering services, modules, the launcher, and integrations (across `ControlMenu.Tests`, `ControlMenu.Common.Tests`, and `ControlMenuLauncher.Tests`).
+1,751 tests on Windows and 1,720 on Linux, covering services, modules, the launcher, and integrations (across `ControlMenu.Tests`, `ControlMenu.Common.Tests`, and `ControlMenuLauncher.Tests`).
 
 ## Architecture
 

@@ -7,7 +7,7 @@ Thanks for your interest. This document covers the essentials for getting a deve
 - **.NET 10 SDK** — install from [dotnet.microsoft.com](https://dotnet.microsoft.com/download)
 - **SQLite 3** — runtime library; auto-installed by the app's dependency manager at first run, or install manually
 - **ADB** (Android Debug Bridge) — required for Android device management; auto-installed by the dependency manager
-- **go2rtc** — required for the Cameras module (RTSP → WebRTC streaming); auto-installed
+- **go2rtc** 1.9.12 or newer — required for the Cameras module (RTSP → WebRTC streaming); auto-installed. Control Menu does not start an older one
 - **ImageMagick (`magick`), vtracer, potrace** — required for the Imaging Tools module; all auto-installed by the dependency manager (ImageMagick portable Q8 x64, vtracer 0.6.4, potrace 1.16). Their seed fetchers live in `scripts/dependencies/fetch-{magick,vtracer,potrace}.ps1`
 - **ws-scrcpy-web** — required for screen mirroring; separate repo at [bilbospocketses/ws-scrcpy-web](https://github.com/bilbospocketses/ws-scrcpy-web). You run it yourself (external); Control Menu connects to its configured URL (`wsscrcpy-url`, default `http://localhost:8000`)
 - **A modern Chromium-based browser** (Chrome, Edge, Brave) for the Blazor Server UI. Firefox works but has reduced support for the File System Access API used by the Imaging Tools
@@ -110,6 +110,8 @@ Do not add a bare `await Task.Delay(...)` to a test to "let things settle". That
 Tests use **xUnit** and live in `tests/`. Target coverage is the service layer — DB interactions, command execution, module discovery, network scanning. UI behaviour worth pinning has **bUnit** tests (`tests/ControlMenu.Tests/Components/` and `Modules/**/*PageTests.cs` — the mirror's focus path, the approval countdown, the imaging pages' temp-file cleanup); everything else in the UI is smoke-tested manually via `docs/manual-test-checklist.md`.
 
 Any PR that changes persistence, external command execution, or inter-service contracts MUST include or update a test.
+
+The imaging tests run ImageMagick, potrace and vtracer for real, and a missing program is a failure. On Windows, run `scripts/dependencies/fetch-magick.ps1`, `fetch-potrace.ps1` and `fetch-vtracer.ps1` once; on Linux, install ImageMagick 7 and potrace, and run `scripts/dependencies/linux-tests/fetch-vtracer.ps1` once.
 
 ## Specs and Plans
 

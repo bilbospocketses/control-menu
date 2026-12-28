@@ -1,5 +1,6 @@
 using ControlMenu.Modules;
 using ControlMenu.Services;
+using ControlMenu.Tests.TestHelpers;
 using Moq;
 
 namespace ControlMenu.Tests.Services;
@@ -53,7 +54,7 @@ public class DependencyPathResolverResolveTests
             config.Setup(c => c.GetSettingAsync("dep-path-adb", It.IsAny<string?>()))
                   .ReturnsAsync((string?)null);
 
-            var resolver = new DependencyPathResolver(new[] { module }, config.Object);
+            var resolver = new DependencyPathResolver(new[] { module }, config.Object, StandInOwners.NothingForeign);
 
             var result = await resolver.ResolveAsync("android-devices", "adb");
 
@@ -77,7 +78,7 @@ public class DependencyPathResolverResolveTests
             var module = MakeModule("android-devices", dep);
             var config = new Mock<IConfigurationService>();
             config.Setup(c => c.GetSettingAsync(It.IsAny<string>(), It.IsAny<string?>())).ReturnsAsync((string?)null);
-            var resolver = new DependencyPathResolver(new[] { module }, config.Object);
+            var resolver = new DependencyPathResolver(new[] { module }, config.Object, StandInOwners.NothingForeign);
 
             var ex = await Assert.ThrowsAsync<DependencyNotInstalledException>(
                 () => resolver.ResolveAsync("android-devices", "adb"));
@@ -90,7 +91,7 @@ public class DependencyPathResolverResolveTests
     [Fact]
     public async Task ResolveAsync_Throws_WhenModuleUnknown()
     {
-        var resolver = new DependencyPathResolver(Array.Empty<IToolModule>(), new Mock<IConfigurationService>().Object);
+        var resolver = new DependencyPathResolver(Array.Empty<IToolModule>(), new Mock<IConfigurationService>().Object, StandInOwners.NothingForeign);
         await Assert.ThrowsAsync<DependencyNotInstalledException>(
             () => resolver.ResolveAsync("nope", "adb"));
     }
@@ -99,7 +100,7 @@ public class DependencyPathResolverResolveTests
     public async Task ResolveAsync_Throws_WhenDependencyNotDeclared()
     {
         var module = MakeModule("android-devices");
-        var resolver = new DependencyPathResolver(new[] { module }, new Mock<IConfigurationService>().Object);
+        var resolver = new DependencyPathResolver(new[] { module }, new Mock<IConfigurationService>().Object, StandInOwners.NothingForeign);
         await Assert.ThrowsAsync<DependencyNotInstalledException>(
             () => resolver.ResolveAsync("android-devices", "adb"));
     }
@@ -125,7 +126,7 @@ public class DependencyPathResolverResolveTests
             var config = new Mock<IConfigurationService>();
             config.Setup(c => c.GetSettingAsync("dep-path-adb", It.IsAny<string?>()))
                   .ReturnsAsync(overrideDir.FullName);
-            var resolver = new DependencyPathResolver(new[] { module }, config.Object);
+            var resolver = new DependencyPathResolver(new[] { module }, config.Object, StandInOwners.NothingForeign);
 
             var result = await resolver.ResolveAsync("android-devices", "adb");
             Assert.Equal(exeInOverride, result, ignoreCase: true);

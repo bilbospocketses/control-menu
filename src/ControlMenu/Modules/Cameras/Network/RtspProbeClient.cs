@@ -47,17 +47,19 @@ public class RtspProbeClient : IRtspProbeClient
 
     public async Task<RtspDescribeResult> DescribeAsync(string rtspUrl, TimeSpan timeout, CancellationToken ct)
     {
-        var uri = new Uri(rtspUrl);
+        if (!Uri.TryCreate(rtspUrl, UriKind.Absolute, out var uri))
+            return new RtspDescribeResult(false, 0, "Invalid RTSP URL", null);
+        var port = PortOf(uri);
         using var timer = new CancellationTokenSource(timeout, _timeProvider);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, timer.Token);
 
         try
         {
             using var client = new TcpClient();
-            await _connect(client, uri.Host, uri.Port, cts.Token);
+            await _connect(client, uri.Host, port, cts.Token);
             using var stream = client.GetStream();
 
-            var requestUri = $"{uri.Scheme}://{uri.Host}:{uri.Port}{uri.AbsolutePath}";
+            var requestUri = $"{uri.Scheme}://{uri.Host}:{port}{uri.PathAndQuery}";
 
             // Never send credentials preemptively. The previous implementation base64'd
             // the userinfo into an `Authorization: Basic` header on the very first request,
@@ -95,10 +97,13 @@ public class RtspProbeClient : IRtspProbeClient
             // taint flow analysis (cs/cleartext-storage-of-sensitive-information)
             // recognizes Uri.Scheme/Host/Port/AbsolutePath as safe properties.
             _logger.LogDebug(ex, "RTSP DESCRIBE failed for {Scheme}://{Host}:{Port}{Path}",
-                uri.Scheme, uri.Host, uri.Port, uri.AbsolutePath);
+                uri.Scheme, uri.Host, port, uri.AbsolutePath);
             return new RtspDescribeResult(false, 0, ex.Message, null);
         }
     }
+
+    // Uri knows no default port for rtsp: without one in the URL, Uri.Port is -1.
+    internal static int PortOf(Uri uri) => uri.Port > 0 ? uri.Port : 554;
 
     private static async Task<string> SendDescribeAsync(
         NetworkStream stream, string requestUri, int cseq, string? authorization, CancellationToken ct)

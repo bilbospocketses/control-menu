@@ -7,6 +7,8 @@
 . "$PSScriptRoot\_Fetcher.ps1"
 
 # ---- Pinned constants (bump together) --------------------------------------
+# With another version here, a copy of the old one that an earlier first start left half done looks like
+# an update to SeedHydrator, and stays as it is.
 $Version    = '35.0.2'
 $Url        = "https://dl.google.com/android/repository/platform-tools_r$Version-win.zip"
 $Sha256     = '2975a3eac0b19182748d64195375ad056986561d994fffbdc64332a516300bb9'

@@ -76,6 +76,8 @@ public class CameraService : ICameraService
     {
         await _config.SetSecretAsync($"camera-{id:N}-username", username, Module);
         await _config.SetSecretAsync($"camera-{id:N}-password", password, Module);
+        // go2rtc's config holds the login, so it has to be written again.
+        _notifier.NotifyChanged();
     }
 
     public async Task<(string Username, string Password)?> GetCredentialsAsync(Guid id)
@@ -84,6 +86,10 @@ public class CameraService : ICameraService
         var pass = await _config.GetSecretAsync($"camera-{id:N}-password", Module);
         return string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass) ? null : (user, pass);
     }
+
+    public async Task<bool> IsLoginUnreadableAsync(Guid id) =>
+        await _config.IsSecretUnreadableAsync($"camera-{id:N}-username", Module)
+        || await _config.IsSecretUnreadableAsync($"camera-{id:N}-password", Module);
 
     public async Task DeleteAsync(Guid id)
     {

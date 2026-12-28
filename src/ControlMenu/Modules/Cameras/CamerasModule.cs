@@ -50,6 +50,7 @@ public class CamerasModule : IToolModule
         {
             Name = "go2rtc",
             ExecutableName = "go2rtc.exe",
+            NamesInDownload = ["go2rtc_windows_amd64.exe"], // from 1.10.0 on
             VersionCommand = "go2rtc --version",
             VersionPattern = @"go2rtc\s+version\s+([\d.]+)",
             SourceType = UpdateSourceType.GitHub,

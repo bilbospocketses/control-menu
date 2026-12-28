@@ -36,7 +36,8 @@ public class JellyfinModule : IToolModule
                 ? "https://sqlite.org/2026/sqlite-tools-win-x64-3530000.zip"
                 : "https://sqlite.org/2026/sqlite-tools-linux-x64-3530000.zip",
             VersionCheckUrl = "https://www.sqlite.org/download.html",
-            VersionCheckPattern = @"version\s+(\d+\.\d+\.\d+)",
+            // The product list for scripts on that page; the address of the file comes from it too.
+            VersionCheckPattern = @"PRODUCT,(\d+\.\d+\.\d+),\d{4}/sqlite-tools-",
             ProjectHomeUrl = "https://www.sqlite.org/download.html",
             InstallPath = Path.Combine(DepsRoot, "sqlite3"),
             // T1: KnownHashes keyed by DependencyManagerService.ResolveTargetVersion output.
@@ -46,7 +47,7 @@ public class JellyfinModule : IToolModule
             {
                 ["3.53.2"] = "2eb7602bbe05895f4f530d8f3c4af244dcd8697d14b858778ccd4abe297a836d"
             },
-            // T2: upstream SHA3-256 published on the sqlite download page.
+            // T2: SHA3-256 from the same product list.
             AllowedHosts = ["sqlite.org"],
             Checksum = new ControlMenu.Services.Verification.ChecksumSource(
                 "https://www.sqlite.org/download.html",

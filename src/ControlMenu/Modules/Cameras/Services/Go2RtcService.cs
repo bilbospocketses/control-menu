@@ -1,15 +1,36 @@
 using System.Diagnostics;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
+using ControlMenu.Common.Files;
 using ControlMenu.Common.Paths;
 using ControlMenu.Services;
 
 namespace ControlMenu.Modules.Cameras.Services;
 
+/// <summary>Why go2rtc was not started. The camera page has a text for each.</summary>
+public enum Go2RtcProblem
+{
+    None,
+    /// <summary>Older than the first version that knows the settings that keep others out.</summary>
+    TooOld,
+    VersionUnknown,
+    /// <summary>Too old, and putting the bundled one in its place failed.</summary>
+    ReplacementFailed,
+    /// <summary>Another program has port 1984.</summary>
+    PortTaken,
+    /// <summary>Something of another Windows account lies in its folder: <see cref="IGo2RtcService.ForeignFile"/>.</summary>
+    ForeignFile,
+}
+
 public interface IGo2RtcService
 {
     bool IsRunning { get; }
+    /// <summary>What kept the last start from happening, or None.</summary>
+    Go2RtcProblem Problem { get; }
+    /// <summary>The file or folder behind <see cref="Go2RtcProblem.ForeignFile"/>.</summary>
+    string? ForeignFile { get; }
     string BaseUrl { get; }
     Task RegenerateConfigAsync();
     Task StopAsync();
@@ -18,20 +39,37 @@ public interface IGo2RtcService
 
 public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
 {
+    /// <summary>The first go2rtc that knows <c>app.modules</c> and <c>api.allow_paths</c>. Older ones
+    /// ignore them without a word, so they are never started.</summary>
+    private static readonly Version MinimumVersion = new(1, 9, 12);
+
+    /// <summary>SHA-256 of the go2rtc.exe that the installer bundles. The same value is in
+    /// scripts/dependencies/fetch-go2rtc.ps1; a test keeps the two together.</summary>
+    internal virtual string BundledSha256 => "923d57252e8139a69c52e4acc1e399a640244a8ef457fd9b7267a25847d68f8c";
+
     private readonly ICameraChangeNotifier _cameraNotifier;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<Go2RtcService> _logger;
-    private readonly string _configDir;
+    private readonly string _streamsFile;
+    private readonly string _ownDir;
+    private readonly string _bundledDir;
     private readonly object _lock = new();
-    private readonly SemaphoreSlim _regenGate = new(1, 1);
+    // One start at a time, whoever asks for it: app start, camera change, update, crash.
+    private readonly SemaphoreSlim _startGate = new(1, 1);
     private Process? _process;
     private int _crashCount;
     private DateTime _lastCrash = DateTime.MinValue;
     private bool _serviceReady;
     private bool _disposed;
 
-    public string BaseUrl => "http://localhost:1984";
+    // Not "localhost": go2rtc listens on 127.0.0.1 only (Limits), and localhost can mean [::1].
+    public string BaseUrl => "http://127.0.0.1:1984";
     public bool IsRunning => _serviceReady && _process is { HasExited: false };
+    public Go2RtcProblem Problem { get; private set; }
+    public string? ForeignFile { get; private set; }
+
+    /// <summary>Whether a go2rtc of ours runs, ready or not. Tests stand in for it.</summary>
+    internal virtual bool HelperRuns => _process is { HasExited: false };
 
     public Go2RtcService(
         IServiceScopeFactory scopeFactory,
@@ -46,7 +84,9 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         // go2rtc's spawned process does not hold a working-directory handle inside current\
         // during a Velopack swap (Gotcha 9). The binary is invoked with -config <absolutePath>
         // so it does not need to discover the config file from its working directory.
-        _configDir = dataPathResolver.GetConfigDir();
+        _streamsFile = Path.Combine(dataPathResolver.GetConfigDir(), "go2rtc.yaml");
+        _ownDir = Path.Combine(dataPathResolver.GetDependenciesDir(), "go2rtc");
+        _bundledDir = Path.Combine(dataPathResolver.GetCurrentDir(), "seed", "dependencies", "go2rtc");
         _cameraNotifier = cameraNotifier;
         _cameraNotifier.CamerasChanged += OnCamerasChanged;
 
@@ -71,25 +111,15 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        var exePath = await FindExecutableAsync();
-        if (exePath is null)
+        await _startGate.WaitAsync(cancellationToken);
+        try
         {
-            _logger.LogWarning("go2rtc not installed under local dependencies — camera streaming unavailable");
-            return;
+            await StartHelperAsync(cancellationToken);
         }
-
-        await GenerateConfigAsync();
-        // Kill EVERY existing go2rtc.exe regardless of port binding. Port-1984
-        // detection only catches the one that successfully bound; orphans that
-        // never bound (because port was already in use by yet another orphan)
-        // would otherwise survive forever. See Bug 1/2 in the v1.0.0 polish
-        // round — runtime CRUD churn could leak hundreds of instances.
-        KillAllOrphans();
-        await KillOrphanOnPortAsync(cancellationToken);
-
-        lock (_lock) { SpawnProcess(exePath); }
-
-        await WaitForReadyAsync(cancellationToken);
+        finally
+        {
+            _startGate.Release();
+        }
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -111,25 +141,18 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
     {
         _disposed = false;
         _crashCount = 0;
-        _serviceReady = false;
+        await _startGate.WaitAsync();
         try
         {
-            var exePath = await FindExecutableAsync();
-            if (exePath is null)
-            {
-                _logger.LogWarning("go2rtc not installed under local dependencies — cannot restart");
-                return;
-            }
-            lock (_lock)
-            {
-                KillProcess();
-                SpawnProcess(exePath);
-            }
-            await WaitForReadyAsync();
+            await StartHelperAsync();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to restart go2rtc");
+        }
+        finally
+        {
+            _startGate.Release();
         }
     }
 
@@ -141,7 +164,7 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         // then each would kill+spawn through the lock — leaking processes
         // any time a kill silently fails (handle is reset to null while the
         // OS-level process is still alive).
-        await _regenGate.WaitAsync();
+        await _startGate.WaitAsync();
         try
         {
             // GenerateConfigAsync now returns false when the YAML is unchanged,
@@ -151,27 +174,16 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
             var changed = await GenerateConfigAsync();
             if (!changed) return;
 
-            if (_process is { HasExited: false })
+            if (HelperRuns)
             {
                 _logger.LogInformation("Restarting go2rtc after config change");
                 _crashCount = 0;
-                _disposed = false;
-
-                var exePath = await FindExecutableAsync();
-                if (exePath is null) return;
-
-                lock (_lock)
-                {
-                    KillProcess();
-                    SpawnProcess(exePath);
-                }
-
-                await WaitForReadyAsync();
+                await StartHelperAsync();
             }
         }
         finally
         {
-            _regenGate.Release();
+            _startGate.Release();
         }
     }
 
@@ -179,14 +191,17 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
     /// Builds a go2rtc stream line with <b>percent-encoded</b> credentials, or returns null with a
     /// <paramref name="skipReason"/> if the camera should be skipped. Credentials are encoded so a
     /// password containing @ : / or whitespace can't restructure the RTSP URL or inject a YAML line;
-    /// a host that itself carries whitespace/quotes is rejected. <c>internal</c> for unit tests.
+    /// a host that itself carries whitespace/quotes is rejected. The stored URL came from the device,
+    /// so only its path, query and port are used: the host is always the camera's own address, and
+    /// only rtsp/rtsps is accepted (other go2rtc schemes fetch from elsewhere or start programs).
+    /// <c>internal</c> for unit tests.
     /// </summary>
     internal static string? TryBuildStreamLine(
         string? rtspStreamUrl, string ipAddress, int port, string username, string password, out string? skipReason)
     {
         skipReason = null;
-        string scheme, host, pathAndQuery = string.Empty;
-        int resolvedPort;
+        string scheme = "rtsp", pathAndQuery = string.Empty;
+        var resolvedPort = port;
         if (!string.IsNullOrEmpty(rtspStreamUrl))
         {
             if (!Uri.TryCreate(rtspStreamUrl, UriKind.Absolute, out var uri))
@@ -194,19 +209,22 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
                 skipReason = "invalid RtspStreamUrl";
                 return null;
             }
+            if (uri.Scheme is not ("rtsp" or "rtsps"))
+            {
+                skipReason = $"stream address of type '{uri.Scheme}' is not supported (only rtsp and rtsps)";
+                return null;
+            }
             scheme = uri.Scheme;
-            host = uri.Host;
-            resolvedPort = uri.Port;
+            // Uri knows no default port for rtsp: without one in the URL, Port is -1.
+            if (uri.Port > 0) resolvedPort = uri.Port;
             pathAndQuery = uri.PathAndQuery;
         }
-        else
-        {
-            scheme = "rtsp";
-            host = ipAddress;
-            resolvedPort = port;
-        }
 
-        if (host.AsSpan().IndexOfAny(" \t\r\n\"") >= 0)
+        var host = ipAddress.Trim();
+        if (!host.StartsWith('[') && Uri.CheckHostName(host) == UriHostNameType.IPv6)
+            host = $"[{host}]";
+
+        if (host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"'))
         {
             skipReason = "invalid host in stream config";
             return null;
@@ -215,6 +233,48 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         var encodedUser = Uri.EscapeDataString(username);
         var encodedPass = Uri.EscapeDataString(password);
         return $"{scheme}://{encodedUser}:{encodedPass}@{host}:{resolvedPort}{pathAndQuery}";
+    }
+
+    /// <summary>
+    /// The fixed settings of go2rtc. go2rtc's API is not made for strangers, and it asks for no
+    /// password. So it listens on this computer only, and, because web pages in the user's browser
+    /// are on this computer too, it runs only the modules and answers only the paths that the camera
+    /// page needs: "/" is go2rtc's name for all its pages, "/api/ws" carries the picture. go2rtc's own
+    /// defaults open 1984, 8554 and 8555 on every address, so each one is named here.
+    /// <c>modules</c> and <c>allow_paths</c> need go2rtc 1.9.12; older versions ignore them silently.
+    /// If port 8555 is taken, go2rtc takes free ports instead: <c>ips</c> keeps them on this address.
+    /// <para>
+    /// They go on the command line and not into the file, because go2rtc only warns about a file that it
+    /// cannot read, and goes on with its defaults. They come after the file: the last value wins. As they
+    /// begin with a brace, go2rtc takes them as text. No double quotes, which Windows would need escaped.
+    /// </para>
+    /// <para>
+    /// The empty ones are empty by default too. They are named because a value in the file would stay:
+    /// more places to listen (<c>tls_listen</c>, <c>unix_listen</c>), a folder to give out
+    /// (<c>static_dir</c>), web pages from elsewhere (<c>origin</c>), more addresses for the picture
+    /// (<c>candidates</c>). What can only close more, such as a password, is not named.
+    /// </para>
+    /// <c>internal</c> for unit tests.
+    /// </summary>
+    internal const string Limits =
+        "{app: {modules: [api, ws, rtsp, webrtc, mp4, mjpeg]}, " +
+        "api: {listen: '127.0.0.1:1984', allow_paths: ['/', '/api/ws'], " +
+        "tls_listen: '', unix_listen: '', static_dir: '', origin: ''}, " +
+        "rtsp: {listen: ''}, " +
+        "webrtc: {listen: '127.0.0.1:8555', candidates: [], ice_servers: [], filters: {loopback: true, ips: ['127.0.0.1']}}}";
+
+    /// <summary>
+    /// The text of go2rtc.yaml: the cameras and nothing else. Part of an address comes from the camera, so
+    /// each one is a quoted text, in which only the quote itself has a meaning.
+    /// <c>internal</c> for unit tests.
+    /// </summary>
+    internal static string BuildConfig(IEnumerable<(Guid CameraId, string StreamLine)> streams)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("streams:");
+        foreach (var (cameraId, streamLine) in streams)
+            sb.AppendLine($"  camera-{cameraId:N}: '{streamLine.Replace("'", "''")}'");
+        return sb.ToString();
     }
 
     /// <summary>Builds the go2rtc YAML and writes it to disk only if it
@@ -227,8 +287,7 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         var cameraService = scope.ServiceProvider.GetRequiredService<ICameraService>();
 
         var cameras = await cameraService.GetEnabledAsync();
-        var sb = new StringBuilder();
-        sb.AppendLine("streams:");
+        var streams = new List<(Guid CameraId, string StreamLine)>();
 
         foreach (var cam in cameras)
         {
@@ -246,15 +305,11 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
                 continue;
             }
 
-            sb.AppendLine($"  camera-{cam.Id:N}: {streamLine}");
+            streams.Add((cam.Id, streamLine));
         }
 
-        sb.AppendLine("api:");
-        sb.AppendLine("  listen: \":1984\"");
-
-        var newContent = sb.ToString();
-        // Config is written to _configDir (outside current\) — see SpawnProcess comment.
-        var configPath = Path.Combine(_configDir, "go2rtc.yaml");
+        var newContent = BuildConfig(streams);
+        var configPath = _streamsFile;
 
         // Skip the file write AND the downstream kill+spawn if the config is
         // unchanged. Liveness probes fire ICameraChangeNotifier.CamerasChanged
@@ -278,7 +333,20 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         return true;
     }
 
-    private void OnCamerasChanged() => _ = RegenerateConfigAsync();
+    private void OnCamerasChanged() => _ = RegenerateAfterChangeAsync();
+
+    // Nobody awaits this one, so an exception has to be logged here or it is lost.
+    private async Task RegenerateAfterChangeAsync()
+    {
+        try
+        {
+            await RegenerateConfigAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to apply a camera change to go2rtc");
+        }
+    }
 
     internal async Task<string?> FindExecutableAsync()
     {
@@ -294,32 +362,186 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         }
     }
 
-    private void SpawnProcess(string exePath)
+    /// <summary>
+    /// The one way go2rtc is started: ends the running one, checks the version, checks the port,
+    /// writes the config and starts. If something is wrong it does not start, and
+    /// <see cref="Problem"/> says what. The caller holds <see cref="_startGate"/>.
+    /// </summary>
+    private async Task StartHelperAsync(CancellationToken ct = default)
     {
-        // Must be called under _lock
-        //
+        string? exePath;
+        try
+        {
+            exePath = await FindExecutableAsync();
+        }
+        catch (ForeignToolFileException ex)
+        {
+            // Cameras off, but the app goes on: this also runs while the app starts.
+            ForeignFile = ex.File;
+            Problem = Go2RtcProblem.ForeignFile;
+            _logger.LogError("{Reason}", ex.Message);
+            return;
+        }
+        if (exePath is null)
+        {
+            Problem = Go2RtcProblem.None;
+            _logger.LogWarning("go2rtc not installed under local dependencies — camera streaming unavailable");
+            return;
+        }
+
+        _serviceReady = false;
+        lock (_lock) { KillProcess(); }
+        // Also those that never got the port: camera changes once left hundreds of them behind.
+        EndStrayHelpers();
+
+        Problem = await CheckVersionAsync(exePath, ct);
+        if (Problem != Go2RtcProblem.None) return;
+
+        if (await IsPortTakenAsync(ct))
+        {
+            // Not ended: after the sweep above it is most likely another program. go2rtc would keep
+            // running without its port, and the camera page would show that other program.
+            Problem = Go2RtcProblem.PortTaken;
+            _logger.LogError("Port 1984 is in use by another program — go2rtc is not started");
+            return;
+        }
+
+        // Always written right before the start, so go2rtc never runs with cameras that are not ours.
+        try
+        {
+            await GenerateConfigAsync();
+        }
+        catch (Exception ex)
+        {
+            // Cameras off, but the app goes on: this also runs while the app starts.
+            _logger.LogError(ex, "Could not write the settings of go2rtc — it is not started");
+            return;
+        }
+
+        lock (_lock)
+        {
+            if (_disposed) return;
+            SpawnProcess(exePath);
+        }
+
+        await WaitForReadyAsync(ct);
+    }
+
+    /// <summary>
+    /// Refuses a go2rtc that would ignore the settings in <see cref="Limits"/>. An old one in
+    /// the app's own folder is first replaced by the one that comes with the app; a folder the user
+    /// chose is never changed.
+    /// </summary>
+    private async Task<Go2RtcProblem> CheckVersionAsync(string exePath, CancellationToken ct)
+    {
+        var version = await ReadVersionAsync(exePath, ct);
+        if (version is not null && version < MinimumVersion)
+        {
+            var bundled = Path.Combine(_bundledDir, Path.GetFileName(exePath));
+            if (!InstallPathResolver.IsUnder(exePath, _ownDir) || !File.Exists(bundled))
+            {
+                _logger.LogError("go2rtc {Version} is older than {Minimum} and is not started — reset its install path in Settings > Dependencies and restart Control Menu",
+                    version, MinimumVersion);
+                return Go2RtcProblem.TooOld;
+            }
+
+            try
+            {
+                ToolFileExchange.Replace(Path.GetDirectoryName(exePath)!, [bundled], HasBundledHash);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "go2rtc {Version} is too old and could not be replaced — it is not started", version);
+                return Go2RtcProblem.ReplacementFailed;
+            }
+            _logger.LogInformation("Replaced go2rtc {Version} with the one that comes with Control Menu", version);
+            await RefreshDependencyListAsync();
+            version = await ReadVersionAsync(exePath, ct);
+        }
+
+        if (version is null || version < MinimumVersion)
+        {
+            _logger.LogError("Could not tell which go2rtc version is installed — it is not started");
+            return Go2RtcProblem.VersionUnknown;
+        }
+        return Go2RtcProblem.None;
+    }
+
+    private async Task<Version?> ReadVersionAsync(string exePath, CancellationToken ct)
+    {
+        // A program that never answers is ended after the time that all bundled tools get.
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(ResolvedExecutorExtensions.DefaultCommandTimeout);
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var executor = scope.ServiceProvider.GetRequiredService<ICommandExecutor>();
+            // Not ExecuteResolvedAsync: that looks the path up again, and the user may have changed it in
+            // the meantime. The file that is asked has to be the file that is started.
+            var result = await executor.ExecuteAsync(exePath, "--version", cancellationToken: limit.Token);
+            if (result.ExitCode != 0) return null;
+            // 1.9.14 writes it to the output, 1.11.0 to the error text.
+            return FindVersion(result.StandardOutput) ?? FindVersion(result.StandardError);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "go2rtc did not tell its version");
+            return null;
+        }
+    }
+
+    private static Version? FindVersion(string text)
+    {
+        var match = Regex.Match(text, @"go2rtc\s+version\s+(\d+\.\d+\.\d+)");
+        return match.Success ? Version.Parse(match.Groups[1].Value) : null;
+    }
+
+    private bool HasBundledHash(string path)
+    {
+        using var file = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(file)).Equals(BundledSha256, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Settings > Dependencies read the old version when the app started.
+    private async Task RefreshDependencyListAsync()
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<IDependencyManagerService>().SyncDependenciesAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not refresh the dependency list after replacing go2rtc");
+        }
+    }
+
+    /// <summary>How go2rtc is started. The command line holds no login and no camera.</summary>
+    internal ProcessStartInfo StartInfoFor(string exePath)
+    {
         // WorkingDirectory is anchored at the binary's own directory (Gotcha 9): go2rtc.exe
         // lives under <dataRoot>/dependencies/cameras/go2rtc/, which is outside current\.
         // The config file path is passed explicitly via -config so go2rtc does not need to
         // discover it from its working directory.
-        var configPath = Path.Combine(_configDir, "go2rtc.yaml");
         var binaryDir = Path.GetDirectoryName(exePath)
             ?? throw new InvalidOperationException($"Cannot determine directory for go2rtc at: {exePath}");
 
-        _process = new Process
+        return new ProcessStartInfo
         {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = exePath,
-                Arguments = $"-config \"{configPath}\"",
-                WorkingDirectory = binaryDir,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            },
-            EnableRaisingEvents = true
+            FileName = exePath,
+            ArgumentList = { "-config", _streamsFile, "-config", Limits }, // the order matters, see Limits
+            WorkingDirectory = binaryDir,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
         };
+    }
+
+    internal virtual void SpawnProcess(string exePath)
+    {
+        // Must be called under _lock
+        _process = new Process { StartInfo = StartInfoFor(exePath), EnableRaisingEvents = true };
 
         _process.OutputDataReceived += (_, e) =>
         {
@@ -338,7 +560,7 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         _logger.LogInformation("go2rtc started (PID {Pid})", _process.Id);
     }
 
-    private async Task WaitForReadyAsync(CancellationToken ct = default)
+    internal virtual async Task WaitForReadyAsync(CancellationToken ct = default)
     {
         using var http = new HttpClient();
         for (var i = 0; i < 30; i++)
@@ -398,15 +620,26 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         try
         {
             await Task.Delay(2000);
-            if (_disposed) return;
-            var exePath = await FindExecutableAsync();
-            if (exePath is null) return;
-            lock (_lock) { SpawnProcess(exePath); }
-            await WaitForReadyAsync();
+            await RespawnAsync();
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to respawn go2rtc after crash");
+        }
+    }
+
+    internal async Task RespawnAsync()
+    {
+        await _startGate.WaitAsync();
+        try
+        {
+            // Stopped, or already started again by somebody else, in the meantime.
+            if (_disposed || HelperRuns) return;
+            await StartHelperAsync();
+        }
+        finally
+        {
+            _startGate.Release();
         }
     }
 
@@ -434,7 +667,7 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
                 if (!_process.WaitForExit(3000))
                 {
                     _logger.LogWarning("go2rtc PID {Pid} did not exit within 3s of Kill; sweeping orphans defensively", pid);
-                    KillAllOrphans();
+                    EndStrayHelpers();
                 }
                 else
                 {
@@ -444,141 +677,79 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to kill go2rtc PID {Pid}; sweeping orphans defensively", pid);
-                KillAllOrphans();
+                EndStrayHelpers();
             }
         }
         _process?.Dispose();
         _process = null;
     }
 
-    /// <summary>Kills every go2rtc.exe (or go2rtc on Linux) on the machine
-    /// except _process. Defensive sweep used at startup and as a fallback
-    /// when KillProcess can't confirm a clean exit. The thinking: if our
-    /// handle to the spawned process is uncertain or stale, the process is
-    /// no longer "ours" and it's safer to terminate everything by name and
-    /// let StartAsync respawn one fresh instance.</summary>
-    private void KillAllOrphans()
+    /// <summary>Ends every go2rtc that runs from the app's own dependency folder, except _process:
+    /// left over from a crash, or one that KillProcess could not confirm as gone. A go2rtc that runs
+    /// from anywhere else belongs to the user and is left alone.</summary>
+    private void EndStrayHelpers()
     {
-        // Process.GetProcessesByName expects the bare process name (no ".exe") on every OS.
-        var exeName = "go2rtc";
-        var killed = 0;
-        foreach (var proc in Process.GetProcessesByName(exeName))
+        var ended = 0;
+        foreach (var helper in FindRunningHelpers())
         {
+            if (helper.Id == _process?.Id || helper.ExePath is null
+                || !InstallPathResolver.IsUnder(helper.ExePath, _ownDir))
+                continue;
             try
             {
-                if (_process is not null && proc.Id == _process.Id)
-                {
-                    proc.Dispose();
-                    continue;
-                }
-                proc.Kill(entireProcessTree: true);
-                proc.WaitForExit(2000);
-                killed++;
+                helper.End();
+                ended++;
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Could not kill go2rtc PID {Pid} during orphan sweep", proc.Id);
-            }
-            finally
-            {
-                proc.Dispose();
+                _logger.LogDebug(ex, "Could not end go2rtc PID {Pid} during the sweep", helper.Id);
             }
         }
-        if (killed > 0)
+        if (ended > 0)
         {
-            _logger.LogWarning("Orphan sweep killed {Count} stray go2rtc instance(s)", killed);
+            _logger.LogWarning("Sweep ended {Count} stray go2rtc instance(s)", ended);
         }
     }
 
-    private async Task KillOrphanOnPortAsync(CancellationToken cancellationToken)
+    internal sealed record RunningHelper(int Id, string? ExePath, Action End);
+
+    internal virtual IReadOnlyList<RunningHelper> FindRunningHelpers()
+    {
+        var found = new List<RunningHelper>();
+        // Process.GetProcessesByName expects the bare process name (no ".exe") on every OS.
+        foreach (var process in Process.GetProcessesByName("go2rtc"))
+        {
+            using (process)
+            {
+                var id = process.Id;
+                string? path;
+                try { path = process.MainModule?.FileName; }
+                catch { path = null; } // gone already, or not ours to look at
+                found.Add(new RunningHelper(id, path, () => End(id)));
+            }
+        }
+        return found;
+
+        static void End(int id)
+        {
+            using var process = Process.GetProcessById(id);
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit(2000);
+        }
+    }
+
+    internal virtual async Task<bool> IsPortTakenAsync(CancellationToken ct)
     {
         try
         {
             using var tcp = new TcpClient();
-            await tcp.ConnectAsync("127.0.0.1", 1984, cancellationToken);
+            await tcp.ConnectAsync("127.0.0.1", 1984, ct);
+            return true;
         }
-        catch
+        catch (SocketException)
         {
-            return; // Port is free
+            return false;
         }
-
-        _logger.LogWarning("Port 1984 already in use — killing orphan go2rtc process");
-
-        var pid = await FindPidOnPortAsync(cancellationToken);
-        if (pid is null)
-        {
-            _logger.LogWarning("Could not determine PID on port 1984 — go2rtc may fail to start");
-            return;
-        }
-
-        try
-        {
-            var orphan = Process.GetProcessById(pid.Value);
-            orphan.Kill(entireProcessTree: true);
-            orphan.WaitForExit(3000);
-            _logger.LogInformation("Killed orphan process PID {Pid} on port 1984", pid.Value);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to kill orphan PID {Pid} on port 1984", pid.Value);
-        }
-    }
-
-    private async Task<int?> FindPidOnPortAsync(CancellationToken cancellationToken)
-    {
-        string fileName, arguments;
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            fileName = "netstat";
-            arguments = "-ano";
-        }
-        else
-        {
-            fileName = "lsof";
-            arguments = "-t -i :1984";
-        }
-
-        try
-        {
-            // netstat / lsof are OS-builtin utilities (CLAUDE.md PATH exception). They
-            // operate on system tables and do not depend on working directory; no
-            // WorkingDirectory override is needed here (Gotcha 9 does not apply to them).
-            var psi = new ProcessStartInfo
-            {
-                FileName = fileName,
-                Arguments = arguments,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true
-            };
-            using var proc = Process.Start(psi);
-            if (proc is null) return null;
-
-            var output = await proc.StandardOutput.ReadToEndAsync(cancellationToken);
-            await proc.WaitForExitAsync(cancellationToken);
-
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                return int.TryParse(output.Trim(), out var lsofPid) ? lsofPid : null;
-            }
-
-            foreach (var line in output.Split('\n'))
-            {
-                var trimmed = line.Trim();
-                if (!trimmed.Contains(":1984") || !trimmed.Contains("LISTENING"))
-                    continue;
-
-                var parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length >= 5 && int.TryParse(parts[^1], out var netstatPid))
-                    return netstatPid;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Failed to find PID on port 1984");
-        }
-
-        return null;
     }
 
     public void Dispose()

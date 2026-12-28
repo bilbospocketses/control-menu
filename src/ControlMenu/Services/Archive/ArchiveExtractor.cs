@@ -9,6 +9,12 @@ namespace ControlMenu.Services.Archive;
 
 public sealed class ArchiveExtractor : IArchiveExtractor
 {
+    /// <summary>SharpCompress refuses an LZMA2 archive that needs more than 64 MiB of dictionary. ImageMagick's
+    /// portable .7z asks for 256 MiB, so that is the limit here. The memory grows only as far as an archive needs it.
+    /// The setting is one for the whole process, and this class is the only one that uses the library: set here,
+    /// it stands before the first archive is opened, whoever makes the extractor.</summary>
+    static ArchiveExtractor() => DictionarySizeLimits.Lzma2 = 256L * 1024 * 1024;
+
     public void Extract(string archivePath, string destDir)
     {
         ArgumentNullException.ThrowIfNull(archivePath);
@@ -46,11 +52,13 @@ public sealed class ArchiveExtractor : IArchiveExtractor
     }
 
     /// <summary>Returns true when <paramref name="entryKey"/> resolves to a path that is a
-    /// descendant of <paramref name="destDir"/>; guards against zip-slip attacks.</summary>
+    /// descendant of <paramref name="destDir"/>; guards against zip-slip attacks. A backslash is a
+    /// slash on every system, because the extractor may read it as one.</summary>
     internal static bool IsWithinRoot(string destDir, string entryKey)
     {
-        var root = Path.GetFullPath(destDir) + Path.DirectorySeparatorChar;
-        var full = Path.GetFullPath(Path.Combine(destDir, entryKey));
-        return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destDir)) + Path.DirectorySeparatorChar;
+        var full = Path.GetFullPath(Path.Combine(root, entryKey.Replace('\\', '/')));
+        return full.StartsWith(root,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 }

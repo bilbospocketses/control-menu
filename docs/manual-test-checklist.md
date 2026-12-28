@@ -7,21 +7,11 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 ## 1. Startup & Home Page
 
 - [ ] App starts without errors in console
-- [ ] Home page loads with header band: brand icon (small, top-left) + "Control Menu" title + status line + three Quick Scan buttons (Scan Android / Scan Cameras / Scan All) at fixed width on the right
-- [ ] Cold state status line reads "Find devices and cameras on your network, then manage them."
-- [ ] DISCOVERED — ANDROID and DISCOVERED — CAMERAS sections render below the header with outlined dashed-border placeholder cards when no devices are discovered
-- [ ] Each placeholder card prompts the user to run a scan (Android: "No Android devices found on the last scan. Run a scan to look for Androids on your network."; Cameras: "No new cameras discovered. Run a scan to look for cameras on your network.")
-- [ ] Module-tile nav row pinned to bottom of viewport: Android Devices · Power Tools · Jellyfin · Cameras · Imaging Tools · Utilities · Settings
-- [ ] Each module tile routes to its module's first nav entry (e.g., Android Devices → /android/devices, Imaging Tools → /imaging/icon-converter, Settings → /settings/general); Cameras tile falls back to /settings/cameras when no cameras are registered
-- [ ] Click Scan Android — only that button shows ⏳ Scanning Android…; on completion the Discovered — Android section populates (or shows the empty placeholder if nothing found); status-line "last scan Xs ago" updates
-- [ ] Click Scan Cameras — symmetric behavior; if subnet detection fails, an inline error renders in the header band and Cameras section does NOT mark itself scanned
-- [ ] Click Scan All — all three buttons enter Running state simultaneously; Android + Cameras scan in parallel; both Discovered sections populate on completion
-- [ ] Scan All while Android scan already running — Scan All immediately enters Running state; Cameras kicks off in tandem; Android scan continues uninterrupted
-- [ ] Inline + Add a Discovered Android device → row disappears from Discovered, status line registered count bumps
-- [ ] Inline + Add a Discovered Camera → same behavior via the embedded DiscoveredCamerasPanel
-- [ ] Cameras count badge reflects FILTERED hits (not raw `Hits.Count`): when all hits are already-registered, badge shows 0 and outlined placeholder card renders (not the panel's own bare empty message)
+- [ ] Home page shows the icon, the title "Control Menu" and the line "Manage your Android devices, media server, and utilities from one place."
+- [ ] Below it one card for each module that has pages (Android Devices, Android Power Tools, Jellyfin, Utilities, Cameras, Imaging Tools), and a Settings card at the end. Cameras has a card only if a camera is enabled
+- [ ] Each link in a card opens its page; the Settings card has General, Jellyfin, Android Devices, Cameras and Dependencies
 - [ ] "No modules loaded" message does NOT show (verifies module discovery works)
-- [ ] Setup-wizard guard: if `setup-completed` setting is cleared, Home renders the SetupWizard exclusively (none of the dashboard surfaces visible)
+- [ ] Setup-wizard guard: if `setup-completed` setting is cleared, Home shows only the setup wizard (no cards)
 
 ## 2. Theme & Layout
 
@@ -181,14 +171,16 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 ## 7. Settings > Jellyfin
 
 - [ ] Compose file path + Parse button works (if docker-compose.yml exists)
-- [ ] Container name and DB path auto-populate from compose parse
+- [ ] Container name and DB path auto-populate from compose parse, also when a comment follows the `container_name`
+- [ ] A compose path that does not exist shows an error, and after a reload the old path is back
+- [ ] Adding a slash to the end of the Backups or Logs path moves nothing and shows no error
 - [ ] API key field: set value, tab out — saved
 - [ ] API key field: clear value, tab out — "API key cleared." message
 - [ ] Base URL, User ID, Cast/Crew email — save and persist correctly
-- [ ] Backup retention setting saves
+- [ ] Backup retention setting saves; 0, a negative number and 366 are refused with "Backup retention must be between 1 and 365 days. It was not saved."
 - [ ] Managed directories section shows stats (if dirs exist)
-- [ ] The Backups stat counts card backups too: with a `media-cards/` folder under the backup directory, the file count and size include its files, not only the `*.db` backups
-- [ ] Backups path migration moves `media-cards/` along with the `.db` files: change the path to a new empty dir → both arrive, and **Jellyfin > Media Cards > Restore** still finds the previous card afterwards
+- [ ] The Backups stat counts card backups too: with a `media-cards/` folder under the backup directory, the file count and size include its files, not only the database backups
+- [ ] Backups path migration moves `media-cards/` along with the database backups, and leaves any other `.db` file behind: change the path to a new empty dir → both arrive, and **Jellyfin > Media Cards > Restore** still finds the previous card afterwards
 
 ## 8. Settings > Dependencies
 
@@ -199,6 +191,13 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 - [ ] **Update dialog** has proper overlay + centered layout (not unstyled)
 - [ ] **Disabled buttons** appear visually dimmed (not identical to enabled)
 - [ ] **potrace** (pinned DirectUrl, no version-check URL) reads Installed `1.16` / Latest `1.16` after **Check**. A stale Latest such as `1.16.` corrects itself on a single Check — the column is derived from the download URL on every check, not remembered
+- [ ] **ImageMagick** 7.1.2-25: a newer 7.1.x-y is offered after **Check**. After the update `dependencies\magick\policy.xml` is Control Menu's (it denies all formats and then names the allowed ones), and the Format Converter works
+- [ ] Replace that `policy.xml` by another text and restart Control Menu: it is Control Menu's again
+- [ ] Close Control Menu, delete `dependencies\platform-tools\adb.exe` and start it: the file is there again and adb shows its version
+- [ ] ImageMagick in a folder of your own (Install Path) that has a `policy.xml.old`: that file is still there after an update
+- [ ] **Update All** with go2rtc or vtracer among the updates: the message names them, and they can then be updated one by one
+- [ ] Update adb to a version newer than 37.0.0: no warning that it could not be verified
+- [ ] Update adb while another program holds `AdbWinApi.dll` in its folder: the update fails with a message, and the old adb still works
 
 ## 9. Setup Wizard (re-run from Settings > General)
 
@@ -208,7 +207,9 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 - [ ] Step 3: inline-Add a discovered camera (optional shared credentials above the grid) — it moves into the registered-cameras summary table
 - [ ] Step 3: click Back to Step 2, then forward — added cameras persist
 - [ ] Step 4 (Jellyfin): settings show as configured
+- [ ] Step 4: with a backup retention of 0 or 366, **Next** stays on the step and says why. The same with a compose path that does not exist
 - [ ] Step 5 (Email): SMTP fields and notification email
+- [ ] Steps 4 and 5: change a field, click **Skip**, go back — the old value is there. The same with **Next** — the new value is there
 - [ ] Step 6 (Dependencies): scan runs, found items show green "Found" badges
 - [ ] Step 6: For any "Not Found" item — click "Enter Path...", enter a valid path, click OK — validates and shows version
 - [ ] Step 7 (Done) — shows summary, "Finish" completes wizard
@@ -268,13 +269,12 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 - [ ] Navigate to a deleted camera's URL — "Camera not found" message with a link back to Settings → Cameras.
 - [ ] Add a camera via Settings → Cameras → Add Camera Manually (IP and Port fields editable; full RTSP path entry).
 - [ ] Add a camera via the toolbar Quick Scan / Scan Network → discovered ONVIF row → inline credentials → Add. Camera moves from Discovered into Configured.
-- [ ] Add a camera via the Home page Discovered Cameras scanner — same flow as Settings.
 - [ ] Add a camera via the Setup Wizard's Cameras step — registers correctly and shows in the wizard's summary table at the bottom.
-- [ ] In all four add paths, the new camera's sidebar entry appears within seconds without manual refresh (cross-circuit if multiple tabs are open).
+- [ ] In all three add paths, the new camera's sidebar entry appears within seconds without manual refresh (cross-circuit if multiple tabs are open).
 - [ ] Edit a camera's name → sidebar label updates within seconds.
 - [ ] Toggle Enabled off → sidebar entry disappears; toggle back on → entry reappears.
 - [ ] Delete a camera → sidebar entry disappears; go2rtc.yaml drops the stream; navigating to the old URL shows "Camera not found".
-- [ ] If go2rtc is not running — Camera View page shows "Streaming service unavailable" message.
+- [ ] If go2rtc is not running — Camera View page shows "Streaming service unavailable" with the reason and what to do.
 
 ## 13. Cameras > go2rtc Service
 
@@ -283,6 +283,12 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
 - [ ] Saving camera settings triggers go2rtc restart
 - [ ] If go2rtc crashes — auto-restarts (up to 2 times in 30 seconds)
 - [ ] If go2rtc crashes 3 times in 30s — gives up (check logs)
+- [ ] From a second computer: ports 1984, 8554 and 8555 of this computer do not answer; the camera picture on this computer still comes
+- [ ] `http://127.0.0.1:1984/api/config` and `/api/streams` on this computer give 404
+- [ ] Run the new MSI over an installed 1.3.1 with its go2rtc 1.9.9, once with that go2rtc still running: after the first start Settings > Dependencies shows the bundled version and the picture comes
+- [ ] go2rtc 1.9.9 in a folder of your own (Install Path): it is not started or changed, and the camera page says to reset the install path; after that and a restart the picture comes
+- [ ] Another program on port 1984 when Control Menu starts: that program keeps running, and the camera page names port 1984
+- [ ] Change a camera's password (at the camera and in Settings > Cameras): the picture comes back at once, without a restart
 
 ## 14. Jellyfin > DB Date Update
 
@@ -294,9 +300,12 @@ Post-audit verification. Run the app with `dotnet run` from `src/ControlMenu/`.
   - [ ] Step 3: Backup created — one `jellyfin_<stamp>.db` in the backup folder, with **no** `-wal` or `-shm` beside it
   - [ ] Step 4: SQL update runs, touching only episodes and movies (`Type IN (…TV.Episode, …Movies.Movie)`), never Person, Series, Season or BoxSet rows. If the backup fails, this step reads "Skipped: no backup was taken, so the database was not modified" and the container is still started again (the preflight makes this hard to reach by hand; `DatabaseUpdatePageTests` pins it)
   - [ ] Step 5: Container starts, then **waits for Jellyfin to be ready** — the container healthcheck reporting `healthy`, or `Startup complete` in logs timestamped *after* this start. Budget 120s. A failure here means "started but never reported ready", which is NOT `docker start` failing — the step text distinguishes the two
-  - [ ] Step 6: Old `.db` backups cleaned (older than the retention window), and card backups under `media-cards/` pruned to the newest three per library. Both the steps overview and the step-6 detail name the **configured** retention (Settings > Jellyfin), not a hard-coded 5 — change the setting to 9 and reload: "older than 9 days"
+  - [ ] Step 6: Old database backups cleaned (older than the retention window, never the newest one, and never a `.db` file the app did not make), and card backups under `media-cards/` pruned to the newest three per library. Both the steps overview and the step-6 detail name the **configured** retention (Settings > Jellyfin), not a hard-coded 5 — change the setting to 9 and reload: "older than 9 days"
   - [ ] All steps show green checkmarks on success
-- [ ] If any step fails: error shows immediately (red X), **container is restarted** on failure
+- [ ] If any step fails: error shows immediately (red X), **container is restarted** on failure. If that fails too, the page says "Jellyfin is NOT running" and how to start it
+- [ ] Reload the page during an update and click Start: "An update is already running", and nothing else happens
+- [ ] Close the app during an update and open it again: the page says that the last update did not finish and Jellyfin may still be stopped
+- [ ] Put a second Jellyfin service with a `/config` volume into the compose file and start: an error names both, and no container is stopped
 - [ ] Recent Operations table shows styled status badges
 
 ## 14b. Jellyfin > Media Cards
@@ -313,7 +322,8 @@ This feature **deletes library artwork** and asks Jellyfin to rebuild it, and a 
 - [ ] **Cancel mid-wait** (during the second library's wait): the cancellation takes effect on the next 3-second poll — not only between libraries — the job ends as **Failed** with "Canceled after N of M libraries…", the library being waited on gets its backup **restored** (never left blank), and no further library is backed up or deleted
 - [ ] **Backup fails** (e.g. make the backup directory read-only): the library is **skipped with its card untouched** — log `Backup failed, card left untouched` — rather than deleted with no way back
 - [ ] **Regeneration fails** (refresh request errors, or no card inside the cap): the previous card is put back via the API — log `… — previous card restored`, result "Completed with failures (1 rolled back to the previous card)" — and the tile is never blank afterwards. Restoring goes through `POST /Items/{id}/Images/Primary` (base64 body), not a file copy
-- [ ] **Restore** button: for a library with a backup, the Previous card column shows **Restore** ("Restoring…" while it runs). Click → "Restored the previous <name> card." and the Jellyfin tile shows the old collage again
+- [ ] **Restore** button: for a library with a backup, the Previous card column shows **Restore** ("Restoring…" while it runs). Click → "Restored the previous <name> card. The card it replaced was backed up; Restore again to bring it back." and the Jellyfin tile shows the old collage again. Click it once more → the first card is back
+- [ ] **Restore** with two libraries named alike (`Movies`, `Movies-4K`): each gets its own card, also when the other one's backup is newer
 - [ ] Completion: "Cards regenerated at <time>", a **Job History** row, and the completion email (to `notification-email`) listing per-library results; failures use the "Completed with failures" subject
 - [ ] Leave the page and come back during a run: the panel resumes from the job record (progress and Cancel still work — the worker runs in its own scope and reads cancellation from the database)
 - [ ] `replaceAllImages` is **never** `true` and `metadataRefreshMode` is **ValidationOnly**: a run against a library must not rewrite any artwork inside it — spot-check a few movie/episode image mtimes before and after (the 2026-08-30 incident rewrote ~2,200 files with `true`)
@@ -361,6 +371,8 @@ This feature **deletes library artwork** and asks Jellyfin to rebuild it, and a 
 
 Top-level sidebar section (after Cameras). All six tools accept an image via drag-and-drop or the File System Access API picker (Chrome/Edge) and save via the browser download / native save dialog. magick / vtracer / potrace are bundled (auto-installed); verify they show **Found** in Settings → Dependencies first.
 
+- [ ] In Firefox, each tool shows a path field instead of the picker and saves next to the source. Converting `photo.jpg` to JPG leaves `photo.jpg` as it was and saves `photo (1).jpg`; a second run saves `photo (2).jpg`. On Windows the same holds for `photo.JPG`
+
 ### 18a. Sidebar + routing
 
 - [ ] Sidebar shows an "Imaging Tools" group after Cameras with six entries: Icon Converter, Format Converter, Image Resize, SVG Rasterize, Magic Wand, Tracing
@@ -380,6 +392,7 @@ Top-level sidebar section (after Cameras). All six tools accept an image via dra
 - [ ] Quality slider appears only for lossy targets (JPG / WEBP / AVIF), hidden for PNG / TIFF / BMP / GIF
 - [ ] Convert PNG → WEBP and PNG → AVIF; output downloads and opens correctly
 - [ ] Output filename uses the chosen extension
+- [ ] An animated GIF and a TIFF with two pages: to PNG, JPG and BMP the first picture comes out, and the page says "Only the first of N frames was used."; GIF → WEBP stays animated. Magic Wand and both kinds of Tracing take the first too, and say so
 
 ### 18d. Image Resize (`/imaging/image-resize`)
 
@@ -388,6 +401,7 @@ Top-level sidebar section (after Cameras). All six tools accept an image via dra
 - [ ] Percentage mode: e.g. 50%, verify halved dimensions
 - [ ] Max-dimension-fit mode: longest side capped, aspect ratio preserved
 - [ ] Output preserves the source format; filename is `<base>-resized.<ext>`
+- [ ] An animated GIF resized by pixels still plays as before, with every moving part in its place
 
 ### 18e. SVG Rasterize (`/imaging/svg-rasterize`)
 
@@ -414,6 +428,8 @@ Top-level sidebar section (after Cameras). All six tools accept an image via dra
 ## 19. Utilities > File Unblocker (Windows only)
 
 - [ ] Enter a valid directory path — files are unblocked, count shown
+- [ ] A folder with a curly apostrophe in its name (`Tom’s Files`) works the same
+- [ ] With one downloaded file read-only and one held open by another program — no green line, both numbers are shown, and the other files are unblocked
 - [ ] Enter a non-existent path — "Directory not found" error message
 - [ ] Path with spaces works correctly
 
@@ -444,7 +460,7 @@ Top-level sidebar section (after Cameras). All six tools accept an image via dra
 
 If you're short on time, just hit these:
 
-1. [ ] App starts, home page shows the discovery dashboard (header band + Quick Scan buttons + Discovered sections + module-tile nav)
+1. [ ] App starts, home page shows a card for each module and one for Settings
 2. [ ] Theme toggle works, page title updates on navigation
 3. [ ] Sidebar expand/collapse persists across refresh
 4. [ ] Settings > General: SMTP fields save without reverting
@@ -486,7 +502,7 @@ If you're short on time, just hit these:
 - [ ] Section title reads "Logging, Backup & Retention".
 - [ ] Three rows: Backups path, Logs path, Retention day count. Path/value changes auto-save on blur.
 - [ ] Stats show file count + total size for Backups, file count for Logs.
-- [ ] Backups path migration: change path to a new empty dir → existing `.db` files **and the `media-cards/` folder** move; notification confirms the combined count.
+- [ ] Backups path migration: change path to a new empty dir → existing `jellyfin_<date>_<time>.db` backups **and the `media-cards/` folder** move; notification confirms the combined count.
 - [ ] Logs path migration: at least one log file likely locked → partial-success notification mentions the locked file by name.
 - [ ] Retry-after-restart-or-rotation: re-blur the path field to migrate remaining files.
 - [ ] Retention day count persists on blur.

@@ -17,6 +17,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\ControlMenu\Services\Archive\*.cs" LinkBase="Archive" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- Keep this version in sync with src/ControlMenu/ControlMenu.csproj's SharpCompress reference. -->
     <PackageReference Include="SharpCompress" />
   </ItemGroup>

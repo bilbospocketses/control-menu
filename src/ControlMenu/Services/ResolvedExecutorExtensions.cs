@@ -60,6 +60,19 @@ public static class ResolvedExecutorExtensions
     }
 
     /// <summary>
+    /// The same limit for a tool that the resolver cannot give out, because it is only being looked at:
+    /// a new one before it is installed, or one in a folder the user enters. <paramref name="path"/> is
+    /// the full path of the program, never a bare name.
+    /// </summary>
+    public static Task<CommandResult> ExecuteWithLimitAsync(
+        this ICommandExecutor executor,
+        string path,
+        string? arguments = null,
+        CancellationToken cancellationToken = default,
+        TimeSpan? timeout = null) =>
+        RunWithTimeoutAsync(ct => executor.ExecuteAsync(path, arguments, null, ct), timeout, cancellationToken);
+
+    /// <summary>
     /// Runs <paramref name="run"/> under a linked CTS bounded by <paramref name="timeout"/>
     /// (or <see cref="DefaultCommandTimeout"/>). On expiry the executor's kill-on-cancel tears down
     /// the child tree and we return a TimedOut result; a caller-driven cancellation propagates as

@@ -80,6 +80,20 @@ public class ResolvedExecutorExtensionsTests
     }
 
     [Fact]
+    public async Task ExecuteWithLimitAsync_ReturnsTimedOut_WhenTheProgramDoesNotAnswer()
+    {
+        var executor = new Mock<ICommandExecutor>();
+        // Ends only when it is told to.
+        executor.Setup(e => e.ExecuteAsync("/new/adb.exe", "--version", null, It.IsAny<CancellationToken>()))
+                .Returns((string _, string? _, string? _, CancellationToken ct) =>
+                    new TaskCompletionSource<CommandResult>().Task.WaitAsync(ct));
+
+        var result = await executor.Object.ExecuteWithLimitAsync("/new/adb.exe", "--version", timeout: TimeSpan.Zero);
+
+        Assert.Equal((true, -1), (result.TimedOut, result.ExitCode));
+    }
+
+    [Fact]
     public async Task ExecuteResolvedAsync_PropagatesCallerCancellation_NotAsTimeout()
     {
         var executor = new Mock<ICommandExecutor>();

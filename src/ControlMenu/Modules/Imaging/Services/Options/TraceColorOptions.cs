@@ -10,6 +10,7 @@ namespace ControlMenu.Modules.Imaging.Services.Options;
 ///   FilterSpeckle  -> -f/--filter_speckle &lt;px&gt;
 ///   ColorPrecision -> -p/--color_precision &lt;bits&gt;
 ///   PathPrecision  -> --path_precision &lt;decimals&gt;
+/// These are the names of 0.6.4. From 1.0 on it is --clustering &lt;color-cluster|bw&gt;, and "-" for each "_".
 /// Defaults mirror vtracer's own defaults so an options-less call behaves like the bare CLI.
 /// </summary>
 public record TraceColorOptions
