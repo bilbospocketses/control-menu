@@ -92,12 +92,8 @@ public class RtspProbeClient : IRtspProbeClient
         }
         catch (Exception ex)
         {
-            // Log only non-credential Uri components — never the raw rtspUrl string,
-            // which could include userinfo (user:password@) per RFC 3986. CodeQL's
-            // taint flow analysis (cs/cleartext-storage-of-sensitive-information)
-            // recognizes Uri.Scheme/Host/Port/AbsolutePath as safe properties.
-            _logger.LogDebug(ex, "RTSP DESCRIBE failed for {Scheme}://{Host}:{Port}{Path}",
-                uri.Scheme, uri.Host, port, uri.AbsolutePath);
+            // Only the port: the rest of the address can hold the login.
+            _logger.LogDebug(ex, "RTSP DESCRIBE failed on port {Port}", port);
             return new RtspDescribeResult(false, 0, ex.Message, null);
         }
     }

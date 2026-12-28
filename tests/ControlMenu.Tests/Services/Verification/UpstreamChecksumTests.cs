@@ -9,7 +9,7 @@ public class UpstreamChecksumTests
     private static string Fixture(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
 
-    // https://www.sqlite.org/download.html as it was on 2026-12-25, whole.
+    // https://www.sqlite.org/download.html as it was on 2026-12-25, without its first script block (menus and search).
     private static string SqlitePage => Fixture("sqlite-download-2026-12-25.html");
 
     private const string SqliteFile = "sqlite-tools-win-x64-3550000.zip";

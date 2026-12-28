@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ControlMenu.Modules.Cameras.Network;
 using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -83,6 +84,34 @@ public class RtspProbeClientTests
 
         time.Advance(TimeSpan.FromMilliseconds(1));
         Assert.False((await AsyncSignal.ArrivesAsync(describe)).Success);
+    }
+
+    [Fact]
+    public async Task DescribeAsync_LogsAFailureWithoutTheAddress()
+    {
+        // Login and path are typed by the user.
+        var log = new ListLogger();
+        var sut = new RtspProbeClient(log, TimeProvider.System,
+            (_, _, _, _) => throw new SocketException((int)SocketError.ConnectionRefused));
+
+        var result = await sut.DescribeAsync(
+            "rtsp://the-user:the-login@camera.example:8554/the-path?key=the-query", Timeout.InfiniteTimeSpan, default);
+
+        Assert.False(result.Success);
+        var line = Assert.Single(log.Lines);
+        Assert.Contains("8554", line);
+        Assert.DoesNotContain("the-", line);
+        Assert.DoesNotContain("camera.example", line);
+    }
+
+    /// <summary>Keeps every line, with the text of its exception.</summary>
+    private sealed class ListLogger : ILogger<RtspProbeClient>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Lines.Add($"{formatter(state, exception)} {exception?.Message}");
     }
 
     /// <summary>A connect to a host that drops SYNs: it never completes on its own, only when its
