@@ -78,7 +78,6 @@ public sealed class FakeWsScanServer : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _cts.Cancel();
-        _listener.Stop();
         _listener.Close();
         await Task.CompletedTask;
     }
