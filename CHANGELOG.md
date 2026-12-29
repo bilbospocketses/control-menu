@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - SVGs with rare or faulty parts are drawn more like in a browser.
+- Mails are now sent with MailKit 5.2.1.
 
 ## [1.3.3] - 2026-12-29
 
