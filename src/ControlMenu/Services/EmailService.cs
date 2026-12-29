@@ -46,14 +46,14 @@ public class EmailService : IEmailService
             message.Subject = subject;
             message.Body = new TextPart("plain") { Text = body };
 
-            using var client = new SmtpClient();
+            using var client = CreateClient();
             // Enforce TLS. SecureSocketOptions.StartTls (NOT StartTlsWhenAvailable) requires
             // the server to offer STARTTLS and throws rather than falling back to cleartext;
             // port 465 uses implicit TLS (SMTPS), which the obsolete System.Net.Mail.SmtpClient
             // this replaces could not do at all.
             await client.ConnectAsync(server, port, ResolveSecureSocketOptions(port), ct);
             await client.AuthenticateAsync(username, password, ct);
-            await client.SendAsync(message, ct);
+            await client.SendAsync(new SmtpSendRequest(message), ct);
             await client.DisconnectAsync(quit: true, ct);
             return (true, null);
         }
@@ -62,6 +62,9 @@ public class EmailService : IEmailService
             return (false, ex.Message);
         }
     }
+
+    /// <summary>The client that sends. A test replaces it with one that also trusts its own server.</summary>
+    internal virtual SmtpClient CreateClient() => new();
 
     /// <summary>
     /// Maps an SMTP port to a TLS-enforcing connection mode: implicit TLS on 465 (SMTPS),
