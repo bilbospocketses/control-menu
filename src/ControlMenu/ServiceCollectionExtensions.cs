@@ -35,6 +35,14 @@ namespace Microsoft.Extensions.DependencyInjection;
 /// </remarks>
 public static class ServiceCollectionExtensions
 {
+    /// <summary>The way to ws-scrcpy-web's API and WebSockets. Its cookie is kept in <see cref="WsScrcpyAccess"/> only.</summary>
+    internal static IServiceCollection AddWsScrcpyAccess(this IServiceCollection services)
+    {
+        services.AddHttpClient(WsScrcpyAccess.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(5))
+            .UseSocketsHttpHandler((handler, _) => handler.UseCookies = false);
+        return services.AddSingleton<WsScrcpyAccess>();
+    }
+
     /// <summary>
     /// Registers every Control Menu application service, hosted service, and
     /// supporting infrastructure (DbContext factory, Data Protection, HTTP
@@ -116,6 +124,7 @@ public static class ServiceCollectionExtensions
         // ws-scrcpy-web process management
         services.AddSingleton<WsScrcpyService>();
         services.AddHostedService(sp => sp.GetRequiredService<WsScrcpyService>());
+        services.AddWsScrcpyAccess();
 
         // Network scanner -- singleton holds the ws-scan WebSocket and fans events to subscribers
         services.AddSingleton<INetworkScanService, NetworkScanService>();
@@ -147,6 +156,7 @@ public static class ServiceCollectionExtensions
 
         // Cameras module services
         services.AddSingleton<ICameraChangeNotifier, CameraChangeNotifier>();
+        services.AddSingleton<CameraNav>();
         services.AddScoped<ICameraService, CameraService>();
         services.AddSingleton<IOnvifDiscoveryClient, OnvifDiscoveryClient>();
         services.AddScoped<IOnvifClient, OnvifClient>();
@@ -172,6 +182,9 @@ public static class ServiceCollectionExtensions
 
         // Dependency management
         services.AddHttpClient();
+        // JellyfinRedirectException says why it follows no redirect.
+        services.AddHttpClient(JellyfinService.HttpClientName)
+            .UseSocketsHttpHandler((handler, _) => handler.AllowAutoRedirect = false);
         services.AddHttpClient("github-api", c =>
             c.DefaultRequestHeaders.UserAgent.ParseAdd("ControlMenu"));
         services.AddHttpClient("dependency-updates", c =>
@@ -180,7 +193,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<IAuthenticodeInspector, WindowsAuthenticodeInspector>();
         services.AddScoped<IArtifactVerifier>(sp => new ArtifactVerifier(
             sp.GetRequiredService<IAuthenticodeInspector>(),
-            sp.GetRequiredService<IHttpClientFactory>().CreateClient("dependency-updates")));
+            sp.GetRequiredService<IHttpClientFactory>().CreateClient("dependency-updates"),
+            sp.GetRequiredService<ILogger<ArtifactVerifier>>()));
         services.AddScoped<IDependencyManagerService>(sp =>
         {
             var dbFactory = sp.GetRequiredService<IDbContextFactory<AppDbContext>>();

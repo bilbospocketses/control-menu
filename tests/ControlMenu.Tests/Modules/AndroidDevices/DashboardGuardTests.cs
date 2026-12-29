@@ -1,4 +1,6 @@
 using ControlMenu.Modules.AndroidDevices;
+using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 
 namespace ControlMenu.Tests.Modules.AndroidDevices;
 
@@ -9,6 +11,8 @@ namespace ControlMenu.Tests.Modules.AndroidDevices;
 /// </summary>
 public class DashboardGuardTests
 {
+    private readonly ListLogger _log = new();
+
     [Fact]
     public async Task RunAsync_on_success_toggles_busy_on_then_off_and_skips_onError()
     {
@@ -17,6 +21,7 @@ public class DashboardGuardTests
         var errored = false;
 
         await DashboardGuard.RunAsync(
+            _log,
             b => busy.Add(b),
             () => { ran = true; return Task.CompletedTask; },
             () => errored = true);
@@ -24,6 +29,7 @@ public class DashboardGuardTests
         Assert.True(ran);
         Assert.Equal(new[] { true, false }, busy);
         Assert.False(errored);
+        Assert.Empty(_log.Entries);
     }
 
     [Fact]
@@ -33,11 +39,16 @@ public class DashboardGuardTests
         var errored = false;
 
         await DashboardGuard.RunAsync(
+            _log,
             b => busy.Add(b),
             () => throw new InvalidOperationException("boom"),
             () => errored = true);
 
         Assert.Equal(new[] { true, false }, busy);
         Assert.True(errored);
+        // The page's text does not say why. The log does.
+        var (level, text, error) = Assert.Single(_log.Entries);
+        Assert.Equal((LogLevel.Warning, "boom"), (level, error?.Message));
+        Assert.Equal("A device action failed", text);
     }
 }

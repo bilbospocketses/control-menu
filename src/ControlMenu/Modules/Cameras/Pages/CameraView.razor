@@ -66,7 +66,7 @@ else if (_loginUnreadable)
 else
 {
     <div class="camera-container">
-        <iframe src="@($"{Go2Rtc.BaseUrl}/stream.html?src=camera-{_camera.Id:N}")" class="camera-iframe" allow="autoplay; fullscreen"></iframe>
+        <iframe src="@($"{Go2Rtc.BaseUrl}/stream.html?src=camera-{_camera.Id:N}")" class="camera-iframe" title="@($"Picture of {_camera.Name}")" allow="autoplay; fullscreen"></iframe>
     </div>
 }
 

@@ -45,6 +45,10 @@ public sealed class GeneralSettingsUpdateTests : BunitContext, IDisposable
     }
 
     [Fact]
+    public void AWsScrcpyWebWithAName_NeedsAnEntryThere_AndThePageSaysSo() =>
+        Assert.Contains(PageText.NameNeedsAnEntry, PageText.Of(Render<GeneralSettings>()));
+
+    [Fact]
     public void ACheckThatFails_SaysSo_AndNotThatThereIsNoUpdate()
     {
         _updates.Setup(u => u.CheckForUpdatesAsync(It.IsAny<CancellationToken>()))

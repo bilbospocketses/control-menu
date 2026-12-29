@@ -13,7 +13,7 @@
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source Image</label>
+        <label for="source-path" class="form-label">Source Image</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -28,15 +28,15 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
-    <div class="form-group">
-        <label class="form-label">Engine</label>
+    <div class="form-group" role="group" aria-labelledby="engine-label">
+        <label id="engine-label" class="form-label">Engine</label>
         <div class="mode-options">
             <label class="mode-radio">
                 <input type="radio" name="engine" value="color"
@@ -67,16 +67,16 @@
     {
         <div class="options-grid">
             <div class="form-group">
-                <label class="form-label">Color Mode</label>
-                <select class="form-control" style="max-width:200px;" @bind="_colorColorMode">
+                <label for="color-mode" class="form-label">Color Mode</label>
+                <select id="color-mode" class="form-control" style="max-width:200px;" @bind="_colorColorMode">
                     <option value="color">Color</option>
                     <option value="bw">Binary (bw)</option>
                 </select>
             </div>
 
             <div class="form-group">
-                <label class="form-label">Hierarchical</label>
-                <select class="form-control" style="max-width:200px;" @bind="_colorHierarchical">
+                <label for="hierarchical" class="form-label">Hierarchical</label>
+                <select id="hierarchical" class="form-control" style="max-width:200px;" @bind="_colorHierarchical">
                     <option value="stacked">Stacked</option>
                     <option value="cutout">Cutout</option>
                 </select>
@@ -84,8 +84,8 @@
             </div>
 
             <div class="form-group">
-                <label class="form-label">Curve Mode</label>
-                <select class="form-control" style="max-width:200px;" @bind="_colorMode">
+                <label for="curve-mode" class="form-label">Curve Mode</label>
+                <select id="curve-mode" class="form-control" style="max-width:200px;" @bind="_colorMode">
                     <option value="pixel">Pixel</option>
                     <option value="polygon">Polygon</option>
                     <option value="spline">Spline</option>
@@ -93,22 +93,22 @@
             </div>
 
             <div class="form-group">
-                <label class="form-label">Filter Speckle: @_colorFilterSpeckle px</label>
-                <input type="number" min="0" max="@MaxFilterSpeckle" step="1" class="form-control" style="max-width:120px;"
+                <label for="filter-speckle" class="form-label">Filter Speckle: @_colorFilterSpeckle px</label>
+                <input id="filter-speckle" type="number" min="0" max="@MaxFilterSpeckle" step="1" class="form-control" style="max-width:120px;"
                        value="@_colorFilterSpeckle" @oninput="OnColorFilterSpeckleChanged" />
                 <div class="form-hint">Discard patches smaller than this many pixels.</div>
             </div>
 
             <div class="form-group">
-                <label class="form-label">Color Precision: @_colorColorPrecision bits</label>
-                <input type="number" min="1" max="8" step="1" class="form-control" style="max-width:120px;"
+                <label for="color-precision" class="form-label">Color Precision: @_colorColorPrecision bits</label>
+                <input id="color-precision" type="number" min="1" max="8" step="1" class="form-control" style="max-width:120px;"
                        value="@_colorColorPrecision" @oninput="OnColorColorPrecisionChanged" />
                 <div class="form-hint">Significant bits per RGB channel.</div>
             </div>
 
             <div class="form-group">
-                <label class="form-label">Path Precision: @_colorPathPrecision decimals</label>
-                <input type="number" min="0" max="16" step="1" class="form-control" style="max-width:120px;"
+                <label for="path-precision" class="form-label">Path Precision: @_colorPathPrecision decimals</label>
+                <input id="path-precision" type="number" min="0" max="16" step="1" class="form-control" style="max-width:120px;"
                        value="@_colorPathPrecision" @oninput="OnColorPathPrecisionChanged" />
                 <div class="form-hint">Decimal places in path coordinates.</div>
             </div>
@@ -118,22 +118,22 @@
     {
         <div class="options-grid">
             <div class="form-group">
-                <label class="form-label">Threshold: @((int)Math.Round(_monoThreshold * 100))%</label>
-                <input type="range" min="0" max="100" step="1" class="threshold-slider"
+                <label for="threshold" class="form-label">Threshold: @((int)Math.Round(_monoThreshold * 100))%</label>
+                <input id="threshold" type="range" min="0" max="100" step="1" class="threshold-slider"
                        value="@((int)Math.Round(_monoThreshold * 100))" @oninput="OnMonoThresholdChanged" />
                 <div class="form-hint">Black/white cutoff. Lower keeps more white; higher keeps more black.</div>
             </div>
 
             <div class="form-group">
-                <label class="form-label">Turd Size: @_monoTurdSize px</label>
-                <input type="number" min="0" max="128" step="1" class="form-control" style="max-width:120px;"
+                <label for="ignore-specks" class="form-label">Ignore specks up to: @_monoTurdSize px</label>
+                <input id="ignore-specks" type="number" min="0" max="128" step="1" class="form-control" style="max-width:120px;"
                        value="@_monoTurdSize" @oninput="OnMonoTurdSizeChanged" />
                 <div class="form-hint">Suppress speckles up to this many pixels.</div>
             </div>
 
             <div class="form-group">
-                <label class="form-label">Alpha Max: @_monoAlphaMax.ToString("0.0", CultureInfo.InvariantCulture)</label>
-                <input type="number" min="0" max="1.334" step="0.1" class="form-control" style="max-width:120px;"
+                <label for="alpha-max" class="form-label">Alpha Max: @_monoAlphaMax.ToString("0.0", CultureInfo.InvariantCulture)</label>
+                <input id="alpha-max" type="number" min="0" max="1.334" step="0.1" class="form-control" style="max-width:120px;"
                        value="@_monoAlphaMax.ToString("0.0##", CultureInfo.InvariantCulture)" @oninput="OnMonoAlphaMaxChanged" />
                 <div class="form-hint">Corner threshold. Higher = smoother corners, lower = sharper.</div>
             </div>
@@ -185,8 +185,8 @@
 
     @if (_previewUrl is not null)
     {
-        <div class="form-group" style="margin-top:1.25rem;">
-            <label class="form-label">SVG Preview</label>
+        <div class="form-group" role="group" aria-labelledby="svg-preview-label" style="margin-top:1.25rem;">
+            <label id="svg-preview-label" class="form-label">SVG Preview</label>
             <div class="trace-stage checker">
                 <img src="@_previewUrl" class="trace-image" alt="Traced SVG preview" />
             </div>
@@ -422,8 +422,8 @@
                 }
                 else
                 {
-                    // Save cancelled, but the preview is still useful — keep it, note the cancel.
-                    _resultMessage = "Image traced. Save cancelled — use Download Copy below.";
+                    // Save canceled, but the preview is still useful — keep it, note the cancel.
+                    _resultMessage = "Image traced. Save canceled — use Download Copy below.";
                 }
             }
             else

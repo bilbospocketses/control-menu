@@ -57,6 +57,9 @@ public sealed class VelopackUpdateInstaller : IUpdateInstaller
         _unpackRights = unpackRights;
     }
 
+    /// <summary>For the test that the real one has them on Windows.</summary>
+    internal IUnpackFolderRights? UnpackRights => _unpackRights;
+
     public string? InstalledVersion() => _manager.Value.CurrentVersion?.ToString();
 
     public string? PendingVersion()

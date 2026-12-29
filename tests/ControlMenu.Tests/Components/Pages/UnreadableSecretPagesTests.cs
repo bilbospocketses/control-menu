@@ -319,6 +319,42 @@ public sealed class UnreadableSecretPagesTests : BunitContext
         Assert.Equal(after, written);
     }
 
+    /// <summary>Version 1.3.2 could save a password without a user name. That is no login, and not unreadable either.</summary>
+    [Theory]
+    [InlineData(false)] // it was like that when the window opened
+    [InlineData(true)]  // there was a whole login then, and it is gone now
+    public void ACamerasUserName_IsNotSaved_WhenThePasswordForItCannotBeTold(bool wholeAtOpening)
+    {
+        var camera = new Camera { Id = Guid.NewGuid(), Name = "Porch", IpAddress = "192.168.1.10" };
+        (string, string)? login = wholeAtOpening ? ("older", "first") : null;
+        _cameras.Setup(c => c.GetCredentialsAsync(camera.Id)).ReturnsAsync(() => login);
+        var window = Render<EditCameraModal>(p => p.Add(c => c.Camera, camera));
+        Assert.DoesNotContain(Sentence, window.Markup);
+        login = null;
+
+        window.FindAll("input[type=text]")[0].Change("Garden");
+        window.FindAll("input[type=text]")[2].Change("admin");
+        window.Find("button.btn-primary").Click();
+
+        _cameras.Verify(c => c.SetCredentialsAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        _cameras.Verify(c => c.UpdateAsync(It.IsAny<Camera>()), Times.Never);
+        Assert.Contains("Enter the password too", window.Find(".error-banner").TextContent);
+    }
+
+    [Fact]
+    public void ACamerasPasswordWithoutAUserName_StaysWhenOnlyTheNameOfTheCameraIsChanged()
+    {
+        var camera = new Camera { Id = Guid.NewGuid(), Name = "Porch", IpAddress = "192.168.1.10" };
+        _cameras.Setup(c => c.GetCredentialsAsync(camera.Id)).ReturnsAsync(((string, string)?)null);
+        var window = Render<EditCameraModal>(p => p.Add(c => c.Camera, camera));
+
+        window.FindAll("input[type=text]")[0].Change("Garden");
+        window.Find("button.btn-primary").Click();
+
+        _cameras.Verify(c => c.UpdateAsync(It.Is<Camera>(x => x.Name == "Garden")), Times.Once);
+        _cameras.Verify(c => c.SetCredentialsAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+    }
+
     [Theory]
     [InlineData("", "", null)]                       // only the name of the camera was changed
     [InlineData("admin", "", "Enter the password too")]

@@ -308,9 +308,16 @@ public class WsScrcpyServiceEmbedTests
     {
         // Best effort by design: an unreachable server just means the request expires on its own,
         // and this is called from a UI click that must not surface an error for that.
-        var service = CreateService(_ => throw new HttpRequestException("down"));
+        var asked = false;
+        var service = CreateService(_ =>
+        {
+            asked = true;
+            throw new HttpRequestException("down");
+        });
 
         await service.CancelEmbedRequestAsync("abc-123");
+
+        Assert.True(asked);
     }
 
     [Fact]

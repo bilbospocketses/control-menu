@@ -124,17 +124,28 @@
         // Delegates the shared mDNS + ARP + merge pipeline (incl. the registered-device dedup
         // that drops carried-over ghosts) to IDeviceQuickScanService — the same service the
         // Settings/Home Quick Scan uses, so the wizard can't drift from it (Item 39).
-        var registeredCount = _devices.Count;
-        var result = await QuickScan.RunMdnsAndMergeAsync(_devices);
+        try
+        {
+            var registeredCount = _devices.Count;
+            DeviceQuickScanResult result;
+            try { result = await QuickScan.RunMdnsAndMergeAsync(_devices); }
+            finally { await LoadDevices(); } // after an error too: some may be saved already
 
-        await LoadDevices();
-        _scanning = false;
-
-        var parts = new List<string> { $"{result.RegisteredFound} of {registeredCount} registered device(s) found" };
-        if (result.PortsUpdated > 0) parts.Add($"{result.PortsUpdated} ADB port(s) updated from mDNS");
-        if (result.NewOnNetwork > 0) parts.Add($"{result.NewOnNetwork} new device(s) on network");
-        _message = $"Scan complete. {string.Join("; ", parts)}.";
-        _messageIsError = false;
+            var parts = new List<string> { $"{result.RegisteredFound} of {registeredCount} registered device(s) found" };
+            if (result.PortsUpdated > 0) parts.Add($"{result.PortsUpdated} ADB port(s) updated from mDNS");
+            if (result.NewOnNetwork > 0) parts.Add($"{result.NewOnNetwork} new device(s) on network");
+            _message = $"Scan complete. {string.Join("; ", parts)}.";
+            _messageIsError = false;
+        }
+        catch (Exception ex)
+        {
+            _message = $"Scan failed: {ex.Message}";
+            _messageIsError = true;
+        }
+        finally
+        {
+            _scanning = false;
+        }
         StateHasChanged();
     }
 

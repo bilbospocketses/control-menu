@@ -13,6 +13,7 @@ public sealed class TransientNotice : IDisposable
     private readonly Func<Task> _onChange;
     private readonly TimeProvider _timeProvider;
     private CancellationTokenSource? _cts;
+    private bool _disposed;
 
     /// <param name="onChange">Invoked after an auto-dismiss clears the message, so the owning
     /// component can re-render.</param>
@@ -32,6 +33,8 @@ public sealed class TransientNotice : IDisposable
 
     public void Show(string message, string cssClass = "", string icon = "", int dismissMs = 5000)
     {
+        if (_disposed) return;
+
         Message = message;
         CssClass = cssClass;
         Icon = icon;
@@ -73,9 +76,11 @@ public sealed class TransientNotice : IDisposable
         Icon = "";
     }
 
+    /// <summary>Ends the notice for good. What its page still waited for when it was left may call
+    /// <see cref="Show"/> afterwards; that does nothing then.</summary>
     public void Dispose()
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
+        _disposed = true;
+        Clear();
     }
 }

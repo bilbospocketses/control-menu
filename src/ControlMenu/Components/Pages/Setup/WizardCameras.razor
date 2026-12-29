@@ -134,7 +134,8 @@
         var detected = await SubnetDetector.DetectAsync();
         if (detected is null)
         {
-            _message = "Could not auto-detect a network subnet — verify ws-scrcpy-web is running. You can also add cameras manually from Settings → Cameras after setup completes.";
+            var reason = SubnetDetector.Refusal ?? "Could not auto-detect a network subnet — verify ws-scrcpy-web is running.";
+            _message = $"{reason} You can also add cameras manually from Settings → Cameras after setup completes.";
             _messageIsError = true;
             StateHasChanged();
             return;

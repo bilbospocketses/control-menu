@@ -314,4 +314,19 @@ public class ScrcpySettingsTests
         Assert.Equal("c2.mtk.avc.encoder", ScrcpySettings.PickBestEncoder(encoders, "h264"));
         Assert.Equal("c2.android.av1.encoder", ScrcpySettings.PickBestEncoder(encoders, "av1"));
     }
+
+    /// <summary>What is not kept would come back with the next device or codec.</summary>
+    [Fact]
+    public async Task SavingWithoutAnEncoder_ForgetsTheOldOne()
+    {
+        var config = new Moq.Mock<IConfigurationService>();
+        var id = Guid.NewGuid();
+
+        await new ScrcpySettings("h265", null, 1, 2, 3, true, null, null).SaveAsync(config.Object, id);
+
+        foreach (var key in new[] { "encoder", "audiosource", "audiocodec" })
+            config.Verify(c => c.DeleteSettingAsync($"scrcpy-{key}-{id}", "android-devices"), Moq.Times.Once);
+        config.Verify(c => c.DeleteSettingAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<string?>()), Moq.Times.Exactly(3));
+        config.Verify(c => c.SetSettingAsync($"scrcpy-codec-{id}", "h265", "android-devices"), Moq.Times.Once);
+    }
 }

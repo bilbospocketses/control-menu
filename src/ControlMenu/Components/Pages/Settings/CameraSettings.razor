@@ -17,9 +17,9 @@
 <div class="settings-section">
     <h2>Camera Discovery</h2>
     <div class="form-group" style="margin-bottom:1.5rem;">
-        <label>Liveness Interval (seconds)</label>
+        <label for="liveness-interval">Liveness Interval (seconds)</label>
         <div style="display:flex; gap:0.5rem; align-items:center;">
-            <input type="number" class="form-control" style="max-width:200px;" min="0" max="3600"
+            <input id="liveness-interval" type="number" class="form-control" style="max-width:200px;" min="0" max="3600"
                    value="@_livenessInterval" @onchange="OnLivenessIntervalChanged" />
             <button class="btn btn-primary" @onclick="ScanNow">Scan Now</button>
             <button class="btn btn-primary" @onclick="RestoreDefaultInterval">Restore Default</button>
@@ -81,7 +81,7 @@
                         <td>@cam.IpAddress:@cam.Port</td>
                         <td>@(cam.MacAddress ?? "—")</td>
                         <td>
-                            <input type="checkbox" checked="@cam.Enabled"
+                            <input type="checkbox" aria-label="@($"Enabled, {cam.Name}")" checked="@cam.Enabled"
                                    @onchange="@(e => ToggleEnabled(cam, e))" />
                         </td>
                         <td>@FormatLastSeen(cam.LastSeen)</td>
@@ -96,7 +96,7 @@
     }
 </div>
 
-@if (ScanService.Phase is ScanPhase.Scanning or ScanPhase.Draining || ScanService.Hits.Count > 0)
+@if (ScanService.Phase is ScanPhase.Scanning or ScanPhase.Draining || ScanService.Hits.Count > 0 || ScanService.Failure is not null)
 {
     <div class="settings-section">
         <h2>Discovered on Network</h2>
@@ -125,7 +125,7 @@
 
 @if (_showDeleteConfirm)
 {
-    <div class="dialog-overlay" @onclick="CloseDeleteConfirm">
+    <Modal Label="Delete Camera" OnDismiss="CloseDeleteConfirm" CloseOnOutsideClick="true" Busy="_deleting">
         <div class="dialog" @onclick:stopPropagation="true">
             <h3>Delete Camera</h3>
             <p>Are you sure you want to delete <strong>@_deleteTarget?.Name</strong>?</p>
@@ -134,12 +134,12 @@
                 <button class="btn btn-danger" @onclick="DeleteConfirmed">Delete</button>
             </div>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (_showDeleteAllConfirm)
 {
-    <div class="dialog-overlay" @onclick="CloseDeleteAllConfirm">
+    <Modal Label="Delete all cameras?" OnDismiss="CloseDeleteAllConfirm" CloseOnOutsideClick="true">
         <div class="dialog" @onclick:stopPropagation="true">
             <h3>Delete all cameras?</h3>
             <p>All @_cameras.Count configured cameras will be removed and their credentials wiped. This cannot be undone.</p>
@@ -148,7 +148,7 @@
                 <button class="btn btn-danger" @onclick="DeleteAllConfirmedAsync">Delete All</button>
             </div>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (Notice.IsVisible)
@@ -168,6 +168,7 @@
     private Camera? _editTarget;
     private bool _showDeleteConfirm;
     private Camera? _deleteTarget;
+    private bool _deleting;
     private bool _showDeleteAllConfirm;
     private bool _quickScanInProgress;
     private IDisposable? _scanSubscription;
@@ -179,8 +180,7 @@
         ChangeNotifier.CamerasChanged += OnCamerasChanged;
         _scanSubscription = ScanService.Subscribe(OnScanEvent);
         var interval = await Config.GetSettingAsync("cameras-liveness-interval-seconds", "cameras");
-        if (int.TryParse(interval, out var parsed))
-            _livenessInterval = parsed;
+        _livenessInterval = StoredInterval.Read(interval, DefaultLivenessInterval, zeroIsOff: true);
         await RefreshCamerasAsync();
     }
 
@@ -216,7 +216,8 @@
         var detected = await SubnetDetector.DetectAsync();
         if (detected is null)
         {
-            await ShowMessage("Could not auto-detect a network subnet — verify ws-scrcpy-web is running. Use Scan Network to enter a subnet manually.", true);
+            var reason = SubnetDetector.Refusal ?? "Could not auto-detect a network subnet — verify ws-scrcpy-web is running.";
+            await ShowMessage($"{reason} Use Scan Network to enter a subnet manually.", true);
             return;
         }
 
@@ -293,7 +294,9 @@
     {
         if (_deleteTarget is not null)
         {
-            await CameraService.DeleteAsync(_deleteTarget.Id);
+            _deleting = true;
+            try { await CameraService.DeleteAsync(_deleteTarget.Id); }
+            finally { _deleting = false; }
             _showDeleteConfirm = false;
             _deleteTarget = null;
             await RefreshCamerasAsync();

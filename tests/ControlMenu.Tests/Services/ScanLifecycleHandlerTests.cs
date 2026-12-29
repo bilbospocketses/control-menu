@@ -2,6 +2,7 @@ using ControlMenu.Data.Entities;
 using ControlMenu.Modules.AndroidDevices.Services;
 using ControlMenu.Services;
 using ControlMenu.Services.Network;
+using ControlMenu.Tests.TestHelpers;
 using Moq;
 
 namespace ControlMenu.Tests.Services;
@@ -203,8 +204,9 @@ public class ScanLifecycleHandlerTests
         _adb.Setup(a => a.GetConnectedDevicesAsync(default(CancellationToken))).ReturnsAsync(Array.Empty<string>());
         _devices.Setup(d => d.GetAllDevicesAsync()).ReturnsAsync(Array.Empty<Device>());
 
+        var enriched = Until(handler, () => handler.Discovered.Any(d => d.Mac is not null));
         _scan.Emit(new ScanCompleteEvent(1));
-        await WaitForHandlerIdle();
+        await enriched;
 
         Assert.Single(handler.Discovered);
         Assert.Equal("aa:bb:cc:dd:ee:50", handler.Discovered[0].Mac);
@@ -224,8 +226,9 @@ public class ScanLifecycleHandlerTests
             });
         _devices.Setup(d => d.GetAllDevicesAsync()).ReturnsAsync(Array.Empty<Device>());
 
+        var appended = Until(handler, () => handler.Discovered.Count > 0);
         _scan.Emit(new ScanCompleteEvent(0));
-        await WaitForHandlerIdle();
+        await appended;
 
         Assert.Equal(2, handler.Discovered.Count);
         Assert.All(handler.Discovered, d => Assert.Equal("adb", d.Source));
@@ -246,10 +249,12 @@ public class ScanLifecycleHandlerTests
         _scan.Emit(new ScanCompleteEvent(0));
         // Handler is now awaiting ARP. User dismisses the adb-merge candidate.
         handler.Dismiss(new DiscoveredDevice("", "192.168.1.200", 5555, null));
+        // From here on the next change is the end of the scan's work.
+        var ended = Until(handler, () => true);
         // Release ARP; adb-merge should re-filter against the freshly updated
         // _dismissedAddresses before appending.
         arpTcs.SetResult(new[] { new ArpEntry("192.168.1.200", "aa:bb:cc:dd:ee:99", "dynamic") });
-        await WaitForHandlerIdle();
+        await ended;
 
         Assert.Empty(handler.Discovered);
     }
@@ -280,11 +285,12 @@ public class ScanLifecycleHandlerTests
         Assert.Contains("192.168.1.42:5555", handler.DismissedAddresses);
     }
 
-    // Helper: yield control until all in-flight handler-triggered tasks have run.
-    // Handler dispatches ScanComplete fire-and-forget; xUnit tests on the same
-    // thread need to yield to let those continuations run.
-    private static async Task WaitForHandlerIdle()
+    /// <summary>Ends with the first change after this call that brings it about. The handler works on after
+    /// ScanComplete, so a test asks for this before it emits.</summary>
+    private static Task Until(ScanLifecycleHandler handler, Func<bool> there)
     {
-        for (var i = 0; i < 10; i++) await Task.Yield();
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        handler.OnStateChanged += () => { if (there()) arrived.TrySetResult(); };
+        return AsyncSignal.ArrivesAsync(arrived.Task);
     }
 }

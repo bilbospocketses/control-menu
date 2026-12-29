@@ -5,6 +5,9 @@ namespace ControlMenu.Modules.Cameras.Network;
 public interface ICameraScanService
 {
     ScanPhase Phase { get; }
+    /// <summary>Why the latest scan ended early; null if it did not, was canceled, or a new one runs.
+    /// Kept, because a page can open the panel for it only after the scan has failed.</summary>
+    string? Failure { get; }
     IReadOnlyList<CameraScanHit> Hits { get; }
     IDisposable Subscribe(Action<CameraScanEvent> onEvent);
     Task StartScanAsync(IReadOnlyList<ParsedSubnet> subnets, CancellationToken ct = default);

@@ -4,8 +4,10 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
 using ControlMenu.Services;
+using ControlMenu.Services.Network;
 using ControlMenu.Tests.TestHelpers;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -59,18 +61,15 @@ public class ScrcpyProbeServiceTests
             var config = new Mock<IConfigurationService>();
             config.Setup(c => c.GetSettingAsync("wsscrcpy-url", It.IsAny<string?>()))
                   .ReturnsAsync($"http://127.0.0.1:{deadPort}");
-            var provider = new ServiceCollection().AddScoped(_ => config.Object).BuildServiceProvider();
-            var wsScrcpy = new WsScrcpyService(
-                provider.GetRequiredService<IServiceScopeFactory>(),
-                Mock.Of<IHttpClientFactory>(),
-                NullLogger<WsScrcpyService>.Instance);
+            var provider = WsScrcpyAccessTests.Provider(config.Object);
+            var wsScrcpy = provider.GetRequiredService<WsScrcpyService>();
             await wsScrcpy.StartAsync(CancellationToken.None);
 
             config.Setup(c => c.GetSettingAsync("wsscrcpy-url", It.IsAny<string?>()))
                   .ReturnsAsync($"http://127.0.0.1:{livePort}");
 
             var accepted = live.AcceptTcpClientAsync();
-            var svc = new ScrcpyProbeService(wsScrcpy, NullLogger<ScrcpyProbeService>.Instance);
+            var svc = new ScrcpyProbeService(wsScrcpy, provider.GetRequiredService<WsScrcpyAccess>(), NullLogger<ScrcpyProbeService>.Instance);
             var probe = svc.ProbeAsync("device-1");
 
             // The connection arriving at the port configured *now* is the whole assertion:
@@ -83,6 +82,48 @@ public class ScrcpyProbeServiceTests
         {
             live.Stop();
         }
+    }
+
+    private static async Task<(ScrcpyProbeResult? Result, List<Exception> Logged)> ProbeAsync(FakeWsScrcpyWeb server, string udid)
+    {
+        var config = new Mock<IConfigurationService>();
+        config.Setup(c => c.GetSettingAsync("wsscrcpy-url", It.IsAny<string?>())).ReturnsAsync(server.Url);
+        var provider = WsScrcpyAccessTests.Provider(config.Object);
+        var wsScrcpy = provider.GetRequiredService<WsScrcpyService>();
+        await wsScrcpy.StartAsync(CancellationToken.None);
+        var log = new Mock<ILogger<ScrcpyProbeService>>();
+
+        var result = await AsyncSignal.ArrivesAsync(new ScrcpyProbeService(wsScrcpy, provider.GetRequiredService<WsScrcpyAccess>(), log.Object).ProbeAsync(udid));
+        return (result, [.. log.Invocations.Where(i => i.Method.Name == nameof(ILogger.Log)).Select(i => i.Arguments[3]).OfType<Exception>()]);
+    }
+
+    [Fact]
+    public async Task Probe_GetsInWithTheToken()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.OnSocket = async socket =>
+        {
+            await FakeWsScrcpyWeb.SendAsync(socket, """{"width":1920,"height":1080,"density":320,"videoEncoders":[],"audioEncoders":[],"sdkInt":34}""");
+            await FakeWsScrcpyWeb.CloseAsync(socket, WebSocketCloseStatus.NormalClosure);
+        };
+
+        var (result, logged) = await ProbeAsync(server, "10.0.0.5:5555");
+
+        Assert.Empty(logged);
+        Assert.Equal(1920, result?.Width);
+        Assert.Equal("/?action=probe&udid=10.0.0.5%3A5555", server.Requests[^1].PathAndQuery);
+    }
+
+    [Fact]
+    public async Task Probe_Refused_ReturnsNull_AndLogsWhy()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.RefusesAll = true;
+
+        var (result, logged) = await ProbeAsync(server, "10.0.0.5:5555");
+
+        Assert.Null(result);
+        Assert.Equal(WsScrcpyAccessTests.RefusalOf(server.Url), Assert.Single(logged).Message);
     }
 
     /// <summary>A WebSocket that replays scripted receive frames; everything else is inert.</summary>

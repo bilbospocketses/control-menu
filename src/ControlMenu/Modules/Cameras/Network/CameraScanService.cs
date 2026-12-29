@@ -28,6 +28,7 @@ public class CameraScanService : ICameraScanService
     private CancellationTokenSource? _cts;
 
     public ScanPhase Phase { get; private set; } = ScanPhase.Idle;
+    public string? Failure { get; private set; }
     public IReadOnlyList<CameraScanHit> Hits
     {
         get { lock (_hitsLock) return _hits.ToList(); }
@@ -71,6 +72,7 @@ public class CameraScanService : ICameraScanService
         {
             if (Phase == ScanPhase.Scanning) return;
             Phase = ScanPhase.Scanning;
+            Failure = null;
         }
         var sw = Stopwatch.StartNew();
         try
@@ -92,7 +94,7 @@ public class CameraScanService : ICameraScanService
             // Grouped, because several cameras can have one address: the channels of a recorder.
             var existingByIp = (await cameraService.GetAllAsync())
                 .GroupBy(c => c.IpAddress)
-                .ToDictionary(g => g.Key, g => g.First().Id);
+                .ToDictionary(g => g.Key, g => g.Select(c => c.Id).ToArray());
             var seenIps = new ConcurrentDictionary<string, byte>();
 
             var onvifTask = RunOnvifBranchAsync(subnets, arpByIp, existingByIp, seenIps, cameraService, _cts.Token);
@@ -108,10 +110,18 @@ public class CameraScanService : ICameraScanService
             // Whatever ends a scan early, the next one can run and the pages stop showing this one.
             // Read before the phase goes back: from then on _cts can belong to the next scan.
             var canceled = ex is OperationCanceledException && _cts is { IsCancellationRequested: true };
-            lock (_scanLock) Phase = ScanPhase.Idle;
+            lock (_scanLock)
+            {
+                Phase = ScanPhase.Idle;
+                if (!canceled) Failure = ex.Message;
+            }
+            if (!canceled)
+            {
+                _logger.LogError(ex, "Camera scan failed");
+                Emit(new CameraScanErrorEvent("scan", ex.Message));
+            }
             Emit(new CameraScanCanceledEvent());
-            if (canceled) return;
-            throw;
+            return;
         }
         sw.Stop();
         // Read before the phase goes to Complete: from then on the next scan can clear the hits.
@@ -138,7 +148,7 @@ public class CameraScanService : ICameraScanService
     private async Task RunOnvifBranchAsync(
         IReadOnlyList<ParsedSubnet> subnets,
         IReadOnlyDictionary<string, string> arpByIp,
-        Dictionary<string, Guid> existing,
+        Dictionary<string, Guid[]> existing,
         ConcurrentDictionary<string, byte> seenIps,
         ICameraService cameraService,
         CancellationToken ct)
@@ -170,7 +180,7 @@ public class CameraScanService : ICameraScanService
     private async Task RunTcpSweepAsync(
         IReadOnlyList<ParsedSubnet> subnets,
         IReadOnlyDictionary<string, string> arpByIp,
-        Dictionary<string, Guid> existing,
+        Dictionary<string, Guid[]> existing,
         ConcurrentDictionary<string, byte> seenIps,
         ICameraService cameraService,
         CancellationToken ct)
@@ -211,11 +221,11 @@ public class CameraScanService : ICameraScanService
         }
     }
 
-    private async Task EmitHitOrBumpAsync(CameraScanHit hit, Dictionary<string, Guid> existing, ICameraService cameraService)
+    private async Task EmitHitOrBumpAsync(CameraScanHit hit, Dictionary<string, Guid[]> existing, ICameraService cameraService)
     {
-        if (existing.TryGetValue(hit.IpAddress, out var id))
+        if (existing.TryGetValue(hit.IpAddress, out var ids))
         {
-            await cameraService.UpdateLastSeenAsync(id);
+            foreach (var id in ids) await cameraService.UpdateLastSeenAsync(id);
             return;
         }
 

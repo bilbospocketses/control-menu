@@ -7,7 +7,7 @@ namespace ControlMenu.Common.Logging;
 /// ws-scrcpy-web/launcher/src/log.rs (HEAD 384c6fc).
 ///
 /// Shape mirrors upstream's stateless design:
-///   - NO Init/cached writer/rotation. Every Info/Error call resolves the path,
+///   - NO Init/cached writer. Every Info/Error call resolves the path,
 ///     opens-appends-closes, AND writes to Console.Error.
 ///   - Path resolution per-call via LogPath() helper (private). Probes
 ///     <c>AppConfigPaths.DataRootFromEnv() + "/logs/launcher.log"</c> first;
@@ -20,6 +20,7 @@ namespace ControlMenu.Common.Logging;
 /// CM-specific deltas vs. upstream:
 ///   - DateTimeOffset.UtcNow.ToString instead of upstream's hand-rolled civil_from_days
 ///     (env: .NET has the formatter built in; Rust avoids dragging in chrono).
+///   - A limit of 10 MB, with one older file (launcher.log.1).
 ///   - Hold/WriteHeld: lines of the first moments of a start wait until the log folder has its rights.
 ///   - Console.Error.WriteLine instead of upstream's eprintln! (env: .NET equivalent).
 ///   - PathBuf → string (env).
@@ -99,8 +100,24 @@ public static class LauncherLogger
         if (LogPath(dataRoot) is { } path) AppendTo(path, line);
     }
 
+    private const long Limit = 10 * 1024 * 1024;
+
+    /// <summary>A log over the limit becomes launcher.log.1, in place of an older one, and a new one begins.</summary>
+    private static void PutAsideOverLimit(string path)
+    {
+        try
+        {
+            if (new FileInfo(path) is { Exists: true, Length: > Limit }) File.Move(path, path + ".1", overwrite: true);
+        }
+        catch
+        {
+            // Then the log goes on in the same file.
+        }
+    }
+
     private static void AppendTo(string path, string line)
     {
+        PutAsideOverLimit(path);
         try
         {
             File.AppendAllText(path, line + Environment.NewLine);

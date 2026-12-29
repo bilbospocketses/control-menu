@@ -622,6 +622,19 @@ public class ToolInstallTests : IDisposable
         Assert.True((await InstallSignedAdbAsync(allowUnverified: true)).Success);
     }
 
+    [Fact]
+    public async Task IfNoSignatureCouldBeRead_TheSameWarningComes_WithTheCause()
+    {
+        foreach (var name in AdbFiles) _signatures.Of[name] = new AuthenticodeInfo(false, false, null, "The file is in use");
+
+        var result = await InstallSignedAdbAsync();
+
+        Assert.Equal((false, UpdateOutcome.NeedsUnverifiedConfirmation, "CN=Google LLC"), (result.Success, result.Outcome, result.ConfirmMissingSigner));
+        AssertOldAdbIsThere_AndNothingWasStarted();
+        Assert.Equal("The file is in use", result.ConfirmSignatureProblem);
+        Assert.True((await InstallSignedAdbAsync(allowUnverified: true)).Success);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -633,6 +646,7 @@ public class ToolInstallTests : IDisposable
         var result = await InstallAsync(module, dep, Zip(("x", "x")), Row(module, dep, latest: "99.0.0"));
 
         Assert.Equal((UpdateOutcome.NeedsUnverifiedConfirmation, publishes), (result.Outcome, result.ConfirmChecksumPublished));
+        Assert.Equal(publishes, result.ConfirmChecksumProblem?.StartsWith("Control Menu could not read the maker's list of checksums: ") == true);
     }
 
     // --- sqlite's address is on its page, with the year in it ---

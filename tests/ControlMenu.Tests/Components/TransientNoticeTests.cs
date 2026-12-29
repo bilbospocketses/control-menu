@@ -106,4 +106,34 @@ public class TransientNoticeTests
         await AssertNoRerender(rerendered, "Clear() cancelled the timer, so it must never fire");
         Assert.Null(notice.Message);
     }
+
+    /// <summary>A page that was left disposes its notice; what it still waited for may show one afterwards.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Show_AfterDispose_DoesNothing(bool shownBefore)
+    {
+        var time = new FakeTimeProvider();
+        var (notice, rerendered) = NoticeOn(time);
+        if (shownBefore) notice.Show("before", dismissMs: 80);
+        notice.Dispose();
+
+        Assert.Null(Record.Exception(() => notice.Show("too late", "status-success", "bi-check", dismissMs: 80)));
+
+        Assert.False(notice.IsVisible, $"a disposed notice shows \"{notice.Message}\"");
+        time.Advance(TimeSpan.FromMinutes(5));
+        await AssertNoRerender(rerendered, "a disposed notice must not call back into its page");
+    }
+
+    [Fact]
+    public void ClearAndASecondDispose_AfterDispose_DoNotThrow()
+    {
+        var notice = new TransientNotice(() => Task.CompletedTask, new FakeTimeProvider());
+        notice.Show("x", dismissMs: 60_000);
+        notice.Dispose();
+
+        Assert.Multiple(
+            () => Assert.Null(Record.Exception(notice.Dispose)),
+            () => Assert.Null(Record.Exception(notice.Clear)));
+    }
 }

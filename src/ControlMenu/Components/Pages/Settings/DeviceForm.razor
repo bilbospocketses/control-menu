@@ -1,19 +1,19 @@
 @using ControlMenu.Data.Entities
 @using ControlMenu.Data.Enums
 
-<div class="dialog-overlay" @onclick="OnCancel">
+<Modal Label="@Title" OnDismiss="OnCancel" CloseOnOutsideClick="true" Busy="_saving">
     <div class="dialog" @onclick:stopPropagation="true">
-        <h3>@(IsEdit ? "Edit Device" : "Add Device")</h3>
+        <h3>@Title</h3>
 
         <div class="form-group">
-            <label>Device Name <span class="required-asterisk">*</span></label>
-            <input class="form-control" @bind="Model.Name" placeholder="Living Room TV" />
+            <label for="device-name">Device Name <span class="required-asterisk">*</span></label>
+            <input id="device-name" class="form-control" @bind="Model.Name" placeholder="Living Room TV" />
         </div>
 
         <div class="form-row">
             <div class="form-group">
-                <label>Device Type</label>
-                <select class="form-control" @bind="Model.Type">
+                <label for="device-type">Device Type</label>
+                <select id="device-type" class="form-control" @bind="Model.Type">
                     @foreach (var type in Enum.GetValues<DeviceType>())
                     {
                         <option value="@type">@type</option>
@@ -22,25 +22,25 @@
             </div>
 
             <div class="form-group">
-                <label>ADB Port</label>
-                <input type="number" class="form-control" @bind="Model.AdbPort" />
+                <label for="device-port">ADB Port</label>
+                <input id="device-port" type="number" class="form-control" @bind="Model.AdbPort" />
             </div>
         </div>
 
         <div class="form-group">
-            <label>MAC Address <span class="required-asterisk">*</span></label>
-            <input class="form-control" @bind="Model.MacAddress" placeholder="aa-bb-cc-dd-ee-ff" />
+            <label for="device-mac">MAC Address <span class="required-asterisk">*</span></label>
+            <input id="device-mac" class="form-control" @bind="Model.MacAddress" placeholder="aa-bb-cc-dd-ee-ff" />
             <div class="form-hint">Used for automatic IP discovery via ARP table.</div>
         </div>
 
         <div class="form-group">
-            <label>Serial Number (optional)</label>
-            <input class="form-control" @bind="Model.SerialNumber" placeholder="EXAMPLE12345" />
+            <label for="device-serial">Serial Number (optional)</label>
+            <input id="device-serial" class="form-control" @bind="Model.SerialNumber" placeholder="EXAMPLE12345" />
         </div>
 
         <div class="form-group">
-            <label>Screen Lock PIN (optional)</label>
-            <input type="password" class="form-control" value="@Pin"
+            <label for="device-pin">Screen Lock PIN (optional)</label>
+            <input id="device-pin" type="password" class="form-control" value="@Pin"
                    @oninput="OnPinInput" placeholder="PIN" />
             <div class="form-hint">Stored encrypted. Used to unlock the device remotely via ADB.</div>
             @if (PinUnreadable)
@@ -58,7 +58,7 @@
             </button>
         </div>
     </div>
-</div>
+</Modal>
 
 @code {
     [Parameter, EditorRequired]
@@ -83,6 +83,8 @@
     public EventCallback OnCancel { get; set; }
 
     private bool _saving;
+
+    private string Title => IsEdit ? "Edit Device" : "Add Device";
 
     private async Task OnPinInput(ChangeEventArgs e)
     {

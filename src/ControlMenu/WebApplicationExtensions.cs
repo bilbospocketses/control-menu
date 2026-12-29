@@ -19,7 +19,8 @@ public static class WebApplicationExtensions
             .AddHubOptions(options =>
             {
                 // Icon Converter ships image bytes (base64) over the SignalR circuit;
-                // default 32KB cap rejects anything but a tiny image.
+                // default 32KB cap rejects anything but a tiny image. The file picker refuses files over
+                // 24 MB (largestPickedFile in file-picker.js), which are 32,000,000 bytes as base64.
                 options.MaximumReceiveMessageSize = 32 * 1024 * 1024; // 32 MB
             });
         return services;

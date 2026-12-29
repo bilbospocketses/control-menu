@@ -411,9 +411,9 @@ Top-level sidebar section (after Cameras). All six tools accept an image via dra
 
 ### 18f. Magic Wand — background removal (`/imaging/magic-wand`)
 
-- [ ] Pick an image with a clean background; click a background pixel to seed
+- [ ] Pick an image with a clean background; click a spot of the background
 - [ ] Drag the tolerance slider — the **preview** updates live per change (in-process SkiaSharp flood-fill; snappy even on a large image because the preview is downscaled to ≤800px longest side)
-- [ ] Toggle Contiguous vs Global — Contiguous clears only the region connected to the seed; Global clears every matching pixel
+- [ ] Toggle Contiguous vs Global — Contiguous clears only the region connected to the spot you clicked; Global clears every matching pixel
 - [ ] Click Apply — the **saved** PNG is rendered authoritatively by magick (may differ slightly from the preview) with the background transparent
 - [ ] Save the result; reopen — background is transparent
 

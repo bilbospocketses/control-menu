@@ -59,7 +59,7 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
         var coveredRegistered = new HashSet<Guid>();
         int updated = 0;
         int portUpdated = 0;
-        int newOnes = 0;
+        var newKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var m in mdnsResults)
         {
             var mac = arpMap.TryGetValue(m.IpAddress, out var x) ? x : null;
@@ -67,16 +67,22 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
             {
                 foreach (var registeredDevice in devicesByMac[mac])
                 {
+                    if (!coveredRegistered.Add(registeredDevice.Id)) continue;
+                    updated++;
+
+                    // A device can advertise more than one port. The saved one stays if it is among them.
+                    var hit = mdnsResults.FirstOrDefault(h => h.Port == registeredDevice.AdbPort
+                        && arpMap.TryGetValue(h.IpAddress, out var other)
+                        && string.Equals(other, mac, StringComparison.OrdinalIgnoreCase)) ?? m;
                     // The port first: UpdateDeviceAsync saves the whole copy, its old address too.
-                    if (registeredDevice.AdbPort != m.Port)
+                    if (registeredDevice.AdbPort != hit.Port)
                     {
-                        registeredDevice.AdbPort = m.Port;
+                        registeredDevice.AdbPort = hit.Port;
                         await _devices.UpdateDeviceAsync(registeredDevice);
                         portUpdated++;
                     }
-                    await _devices.UpdateLastSeenAsync(registeredDevice.Id, m.IpAddress);
-                    registeredDevice.LastKnownIp = m.IpAddress; // read again in step 5
-                    if (coveredRegistered.Add(registeredDevice.Id)) updated++;
+                    await _devices.UpdateLastSeenAsync(registeredDevice.Id, hit.IpAddress);
+                    registeredDevice.LastKnownIp = hit.IpAddress; // read again in step 5
                 }
                 continue;
             }
@@ -91,7 +97,7 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
 
             merged.Add(new DiscoveredDevice(m.ServiceName, m.IpAddress, m.Port, mac, Source: "mdns"));
             mergedKeys.Add(key);
-            newOnes++;
+            newKeys.Add(key);
         }
 
         // 4. For registered devices not seen via mDNS, fall back to ARP-only IP refresh.
@@ -120,6 +126,8 @@ public sealed class DeviceQuickScanService : IDeviceQuickScanService
 
         _handler.ReplaceDiscovered(merged);
 
+        // Only what is left after step 5: a registered device that ARP does not know is no new one.
+        var newOnes = merged.Count(d => newKeys.Contains(ScanMergeHelper.AddressKey(d.Ip, d.Port)));
         return new DeviceQuickScanResult(updated, portUpdated, newOnes);
     }
 

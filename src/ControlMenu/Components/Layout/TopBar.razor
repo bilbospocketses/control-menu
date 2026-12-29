@@ -3,7 +3,7 @@
 
 <header class="top-bar">
     <div class="top-bar-breadcrumb">
-        <NavLink href="/" Match="NavLinkMatch.All">
+        <NavLink href="/" Match="NavLinkMatch.All" aria-label="Home">
             <i class="bi bi-house"></i>
         </NavLink>
         <span class="breadcrumb-separator">/</span>
@@ -13,7 +13,7 @@
     <div class="top-bar-actions">
         @if (_updateCount > 0)
         {
-            <a class="update-badge" href="/settings/dependencies" title="@_updateCount update(s) available">
+            <a class="update-badge" href="/settings/dependencies" title="@_updateCount update(s) available" aria-label="@_updateCount update(s) available">
                 <i class="bi bi-download"></i>
                 <span class="badge">@_updateCount</span>
             </a>

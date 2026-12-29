@@ -402,6 +402,10 @@ The parser handles:
 
 It is not a full YAML reader. What it cannot place is an error, and nothing is stored: tabs as indentation, services written in `{ }`, a key that occurs twice, a second document, more than one possible Jellyfin, a `/config` mount in the long form (`type` / `source` / `target`), or a service that uses `extends` or `<<` and has no `container_name` of its own.
 
+### Requests to Jellyfin
+
+All go through one method of `JellyfinService` and the named client `jellyfin-api`. The API key is in `Authorization: MediaBrowser Token="..."`, URL-encoded, which Jellyfin 10.11 and 12 both take; `X-Emby-Token` and addresses with `/emby/` are not used. The client follows no redirect: an answer 301, 302, 303, 307 or 308 with a `Location` throws `JellyfinRedirectException`, which ends a job with the address to enter.
+
 ### CastCrewUpdateWorker
 
 The worker processes persons missing images from the Jellyfin API. It is a long-running background task with full lifecycle management.
@@ -420,19 +424,19 @@ Execution flow:
 2. Fetch all persons missing images
 3. Check for resume data in `Job.ResultData` (JSON with `LastProcessedIndex`)
 4. Process in batches of 20, with 4 concurrent requests per batch
-5. Each person retried up to 3 times with exponential backoff (2s, 4s, 6s)
+5. Each person is tried up to 3 times, with a wait of 2 s and then 4 s. An answer 4xx other than 408 and 429 is not tried again; 401 or 403 (the API key is refused) ends the job at once
 6. Poll `Job.CancellationRequested` between batches
-7. On completion, send email notification with summary
+7. On completion, send email notification with summary, to `jellyfin-castcrew-notify-email` or, if that is empty, to `notification-email`
 8. Save `LastProcessedIndex` to `ResultData` for resume support on cancellation/failure
 
 ### OperationLogger
 
-`OperationLogger` writes timestamped log files under `<dataRoot>/logs/jellyfin/` (resolved via `IDataPathResolver.GetLogsDir()`). Each operation creates a new file named `{operation}_{yyyyMMdd_HHmmss}.log`.
+`OperationLogger` writes timestamped log files into the folder chosen in Settings → Jellyfin, by default `<dataRoot>/logs/jellyfin/`. If the chosen folder cannot be used, the log goes into the default one and its second line says so. After a new log is made, the newest 50 of that job in that folder stay; a file with any other name is never deleted. Each operation creates a new file named `{operation}_{yyyyMMdd_HHmmss}.log`.
 
 Log levels: `START`, `STEP`, `OK`, `FAIL`, `DONE`
 
-The logger respects the `app-timezone` setting for timestamp display. It is constructed via `OperationLogger.Create(operation, utcOffset, IDataPathResolver)` and also provides static helpers:
-- `GetRecentLogs(count, paths)` -- Returns the N most recent log entries with status inference (reads last line for DONE/FAIL markers)
+The logger respects the `app-timezone` setting for timestamp display. It is constructed via `OperationLogger.Create(operation, utcOffset, folder, defaultFolder)` and also provides static helpers:
+- `GetRecentLogs(count, folder, defaultFolder)` -- Returns the N most recent log entries of both folders together (only files with a name of ours) with status inference (reads last line for DONE/FAIL markers)
 - `GetDefaultLogDirectory(paths)` -- Returns `<dataRoot>/logs/jellyfin/`
 - `GetDefaultBackupDirectory(paths)` -- Returns `<dataRoot>/jellyfin-backups/` (`GetJellyfinBackupsDir()`); pure — the backup-write path creates the directory, not this getter
 
@@ -532,8 +536,8 @@ Key methods:
 | `GetAsync(id)` | Single camera by GUID |
 | `AddAsync(camera, user, pass)` | Insert + seed `LastSeen = UtcNow` + persist creds + notify |
 | `UpdateAsync(camera)` | Update non-secret fields + notify |
-| `SetCredentialsAsync(id, user, pass)` | Update encrypted creds + notify |
-| `GetCredentialsAsync(id)` | Decrypt and return (user, pass), or null if either is missing or cannot be read |
+| `SetCredentialsAsync(id, user, pass)` | Update encrypted creds + notify; both empty deletes them |
+| `GetCredentialsAsync(id)` | Decrypt and return (user, pass). Two empty texts: the camera needs no login. Null if the login cannot be read by this account, or half of it is missing; go2rtc then gets no stream for the camera |
 | `IsLoginUnreadableAsync(id)` | True if a login is saved that this Windows account cannot read |
 | `DeleteAsync(id)` | Remove row + delete creds + notify |
 | `UpdateLastSeenAsync(id)` | Bump `LastSeen` + notify (called by liveness probe) |
@@ -855,8 +859,8 @@ Manages the lifecycle of external tool dependencies: version checking, downloadi
 
 **Runtime download integrity** (`IArtifactVerifier`): the updater executes freshly-downloaded third-party binaries, so every asset is verified *before* anything in it runs. The gate is tiered — the first tier that can render a verdict wins:
 - **T1 — pinned SHA-256.** `KnownHashes` maps `name@version` to a known-good SHA-256; an exact match passes. Seeded for the current binaries and refreshed via `scripts/update-dependency-hashes.ps1` as upstream releases (a newer-than-seeded version falls through to T2/Tier-4 by design). The version key must match the resolved version exactly: for a GitHub tool the tag of the release in which the file was found, otherwise `LatestKnownVersion` (GitHub tags are stored `TrimStart('v')`), or T1 silently misses. A pinned `DirectUrl` dependency — one with no `VersionCheckUrl` — derives `LatestKnownVersion` from the version in its download URL on every check (`VersionFromFileName`: digits and interior dots only), so the key for `potrace-1.16.win64.zip` is `1.16`, not the `1.16.` the previous filename pattern produced.
-- **T2 — upstream-published checksum.** sqlite's SHA3-256 from the product list on its download page; ImageMagick's `.intoto.jsonl` SHA-256: a sigstore bundle, with the in-toto statement as Base64 in `dsseEnvelope.payload`. A match means that the file is the one that the release's own list names, no more: the signature of the bundle is not checked. If the list cannot be read or does not name the file, no hash is known and it falls to Tier-4; the dialog then says that no checksum was found in the maker's list.
-- **T3 — Authenticode** (`VerifySignatures`), when T1 and T2 have no hash to compare with. The download is unpacked, and every `.exe` and `.dll` beside the new `adb.exe` and in the folders below is checked before it runs, since it can load them. All of them are signed by Google; the chain is verified and the leaf pinned to `CN=Google LLC`. One wrong, broken or missing signature refuses the update, also with "Install anyway". Only if no file is signed at all (always so on Linux, where signatures are not read) does it fall to Tier-4. Revocation is **offline-tolerant** (`WTD_REVOKE_WHOLECHAIN`): a definitively-revoked cert is rejected, but an unreachable revocation server still trusts the signature so legitimate offline updates work (`WindowsAuthenticodeInspector`).
+- **T2 — upstream-published checksum.** sqlite's SHA3-256 from the product list on its download page; ImageMagick's `.intoto.jsonl` SHA-256: a sigstore bundle, with the in-toto statement as Base64 in `dsseEnvelope.payload`. A match means that the file is the one that the release's own list names, no more: the signature of the bundle is not checked. If the list cannot be read or does not name the file, no hash is known and it falls to Tier-4; the dialog then says which of the two it was, or that this system cannot check the kind of checksum.
+- **T3 — Authenticode** (`VerifySignatures`), when T1 and T2 have no hash to compare with. The download is unpacked, and every `.exe` and `.dll` beside the new `adb.exe` and in the folders below is checked before it runs, since it can load them. All of them are signed by Google; the chain is verified and the leaf pinned to `CN=Google LLC`. One wrong, broken or missing signature refuses the update, also with "Install anyway". Only if no file is signed at all (always so on Linux, where signatures are not read) does it fall to Tier-4; if a signature could not be read, the dialog says so with the cause, and the log names each such file. Revocation is **offline-tolerant** (`WTD_REVOKE_WHOLECHAIN`): a definitively-revoked cert is rejected, but an unreachable revocation server still trusts the signature so legitimate offline updates work (`WindowsAuthenticodeInspector`).
 - **Tier-4 — explicit user confirmation.** Assets with no verifiable provenance (go2rtc and vtracer are `NotSigned`) require a confirmation dialog before install. The dialog keeps the tool and the file it asks about, since another tool can be chosen while a download runs.
 
 Extraction moved to SharpCompress specifically so ImageMagick's portable **`.7z`** (LZMA2+BCJ) actually applies — the previous `.zip`/`.tar.gz`-only extractor left magick's runtime auto-update silently inert.
@@ -867,7 +871,7 @@ Extraction moved to SharpCompress specifically so ImageMagick's portable **`.7z`
 
 **Install-path override storage** (`dep-path-{name}` Setting): paths under the module's `DepsRoot` are stored as **relative segments** (e.g. `"platform-tools"` rather than `C:\...\dependencies\platform-tools`); paths outside `DepsRoot` are stored as absolute. `InstallPathResolver` (in `Services/`) handles encode/decode against the current `DepsRoot`. This means folder/repo renames don't strand the override at the old absolute path. On startup `SyncDependenciesAsync` calls `ValidateInstallPathOverridesAsync`, which clears any override whose resolved parent directory no longer exists (defensive self-heal for absolute overrides pointing at vanished locations).
 
-**Periodic background checks**: `DependencyCheckHostedService` runs as a `BackgroundService`, checking all dependency versions on a configurable interval (default: 24 hours, setting key: `dep-check-interval`). It waits 10 seconds after app start before the first check.
+**Periodic background checks**: `DependencyCheckHostedService` runs as a `BackgroundService`, checking all dependency versions on a configurable interval (default: 24 hours, setting key: `dep-check-interval`; no page shows this setting). It waits 10 seconds after app start before the first check.
 
 ### BackgroundJobService
 
@@ -1042,7 +1046,7 @@ During the **Cameras** step, `SubnetDetectionClient.DetectAsync()` calls ws-scrc
 | Android Devices | DeviceManagement | Device CRUD (the `Devices` table). The ws-scrcpy-web URL lives on General → External Dependencies (`wsscrcpy-url`), not here. |
 | Cameras | CameraSettings | `cameras-liveness-interval-seconds`, `cameras-scan-subnets`, per-camera username/password as `camera-{guid:N}-username/-password` (secrets) (module: `cameras`). Camera rows live in the `Cameras` DB table, not in Settings. |
 | Jellyfin | JellyfinSettingsSection | `jellyfin-compose-path`, `jellyfin-api-key` (secret), `jellyfin-base-url`, `jellyfin-user-id`, `jellyfin-castcrew-notify-email`; **Logging, Backup & Retention**: `jellyfin-backup-directory`, `jellyfin-log-directory`, `jellyfin-backup-retention-days` (1 to 365, default 5; the DB Date Update page and `CleanupOldBackupsAsync` both read it) |
-| Dependencies | DependencyManagement | Per-dependency install paths (`dep-path-{name}`), version check, install/update buttons, check interval (`dep-check-interval`) |
+| Dependencies | DependencyManagement | Per-dependency install paths (`dep-path-{name}`), version check, install/update buttons |
 
 ### Module-Scoped vs. Global Settings
 
@@ -1109,6 +1113,8 @@ Under `<dataRoot>`: `config/` (`controlmenu.db`, `app-config.json`, `go2rtc.yaml
 
 **Dependency pre-seeding.** The MSI bundles pinned runtime binaries (adb, sqlite3, go2rtc, magick, vtracer, potrace) under `seed/dependencies/`; on launch `SeedHydrator` copies any missing leaf into `<dataRoot>/dependencies/` (idempotent, preserves a user-updated version). It uses `ToolFileExchange` (in `ControlMenu.Common`), in this order: other files, DLLs, other programs, the tool's own program (`OwnProgram`) last. So a copy that is cut off at any moment lacks that program, and is filled at the next launch with all files of the bundle. At each launch it looks for files that are missing or were cut off inside: equal to the bundled one up to a point, and then at an end or only zeros (`CutCopy`; of a whole file only the last block is read). If the own program is one of them, all files are copied; if it is the bundled one, only those files; if it is another one, the tool was updated and is left alone. A file that differs in any other way is never the reason to copy. If a tool cannot be copied, its folder is as before, the launcher logs it and the next launch tries again; the others are copied. CI stages the seed via `scripts/stage-seed.ps1` + `scripts/dependencies/fetch-*.ps1` (auto-discovered) between `dotnet publish` and `vpk pack`. The shared `_Fetcher.ps1` does pinned-URL + SHA-256 download, deterministic extract (`Expand-CmZip` for `.zip`, `Expand-Cm7z` for ImageMagick's `.7z` via the bundled SharpCompress library through the `tools/Cm7zExtract` build tool — no vendored 7-Zip binary), and idempotent caching; `fetch-magick.ps1` additionally stages the hardened `magick-policy.xml` next to `magick.exe`.
 
+**License texts.** `LICENSE` and `THIRD-PARTY-NOTICES.md` are packed beside the app. After the pack `scripts/assert-notices.ps1` compares the package with `THIRD-PARTY-NOTICES.md`: a NuGet package, a bundled tool or a folder in `wwwroot/lib` that it does not name stops the release. Whoever adds a part or takes a new version of one updates that file in the same change.
+
 **In-app updates.** Settings → General → "Check for updates" uses `VelopackUpdateService` (`Velopack.UpdateManager` + `GithubSource`) against the GitHub Releases feed. A check that fails throws, and the page says so; "No updates available" is shown only after a check that worked. The tag-triggered release pipeline lives in `.github/workflows/release.yml`. An update goes like this:
 
 1. "Download and apply" first looks for Jellyfin backups anywhere in `current`, whatever folder is set now (`BackupsInProgramFolder`), because the update deletes them. If there are any, or a folder in there cannot be read, it stops and says so. An old copy does not count if the same backup is in the folder that is set now, outside the program folder. That folder must really be another one: a junction or a mapped drive can lead back into `current`. So a probe file is made beside the second copy, and if it shows up beside the old one too, or cannot be made, the update stops. The probe is deleted at once. "Check for updates" is off while a download runs. Then it downloads the package; Velopack checks its checksum. Only a finished download can be applied.
@@ -1139,6 +1145,8 @@ If an upgrade finds the folder's rights as an older version set them, the launch
 | Another account, also one that no longer exists | Nothing. If it is `config` or the database in it, Control Menu does not start and a message says that its data belongs to another account. The same if this account may not even read who owns them, because the other one has closed the folder. Started as administrator, it does start, and changes no rights |
 
 A folder that is right already is only read. If anything fails, it is logged, the folder stays as it was, and the app starts.
+
+`launcher.log` has a limit: when it is over 10 MB before a line is written, it becomes `launcher.log.1`, in place of an older one, and a new one begins.
 
 The first lines of `launcher.log` wait until `logs` has its rights, because writing them would make the folder. They are written then with the time they were logged. If the start ends before that (a call by the installer, a second launcher, data of another account), they are written only if `logs` is there already, and dropped if not.
 

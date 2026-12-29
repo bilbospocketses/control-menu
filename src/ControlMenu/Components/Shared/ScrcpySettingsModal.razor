@@ -2,8 +2,9 @@
 @inject IConfigurationService Config
 @inject IScrcpyProbeService ProbeService
 @inject IJSRuntime JS
+@inject ILogger<ScrcpySettingsModal> Logger
 
-<dialog @ref="_dialogRef" class="scrcpy-settings-dialog">
+<dialog @ref="_dialogRef" class="scrcpy-settings-dialog" aria-label="@($"Stream settings of {DeviceName}")">
     <div class="modal-header">
         <span class="modal-title">@DeviceName</span>
         <button class="modal-close" @onclick="Close" title="Close">&times;</button>
@@ -17,35 +18,35 @@
         }
         else
         {
-            <span class="label">video codec:</span>
-            <select class="input" value="@_codec" @onchange="OnCodecChanged">
+            <label for="stream-codec" class="label">video codec:</label>
+            <select id="stream-codec" class="input" value="@_codec" @onchange="OnCodecChanged">
                 @foreach (var c in _availableCodecs)
                 {
                     <option value="@c">@c</option>
                 }
             </select>
 
-            <span class="label">encoder:</span>
-            <select class="input" @bind="_encoder">
+            <label for="stream-encoder" class="label">encoder:</label>
+            <select id="stream-encoder" class="input" @bind="_encoder">
                 @foreach (var e in FilteredEncoders)
                 {
                     <option value="@e">@e</option>
                 }
             </select>
 
-            <span class="label">max fps (@_maxFps):</span>
-            <input type="range" class="input" min="1" max="60" step="1" @bind="_maxFps" @bind:event="oninput" />
+            <label for="stream-fps" class="label">max fps (@_maxFps):</label>
+            <input id="stream-fps" type="range" class="input" min="1" max="60" step="1" @bind="_maxFps" @bind:event="oninput" />
 
-            <span class="label">audio codec:</span>
-            <select class="input" disabled="@(!_audio)" @bind="_audioCodec">
+            <label for="stream-audio-codec" class="label">audio codec:</label>
+            <select id="stream-audio-codec" class="input" disabled="@(!_audio)" @bind="_audioCodec">
                 @foreach (var c in _availableAudioCodecs)
                 {
                     <option value="@c">@c</option>
                 }
             </select>
 
-            <span class="label">audio source:</span>
-            <select class="input" disabled="@(!_audio || !_audioCaptureSupported)" @bind="_audioSource">
+            <label for="stream-audio-source" class="label">audio source:</label>
+            <select id="stream-audio-source" class="input" disabled="@(!_audio || !_audioCaptureSupported)" @bind="_audioSource">
                 @if (_audioDupSupported)
                 {
                     <option value="playback">playback — keeps device audio</option>
@@ -54,19 +55,19 @@
                 <option value="mic">mic — captures microphone</option>
             </select>
 
-            <span class="label">enable audio:</span>
+            <label for="stream-audio" class="label">enable audio:</label>
             @if (_audioCaptureSupported)
             {
-                <input type="checkbox" class="input checkbox" @bind="_audio" />
+                <input id="stream-audio" type="checkbox" class="input checkbox" @bind="_audio" />
             }
             else
             {
-                <input type="checkbox" class="input checkbox" disabled checked="@false"
+                <input type="checkbox" aria-label="enable audio" class="input checkbox" disabled checked="@false"
                        title="Android 11+ required for audio capture" />
             }
 
-            <span class="label">bitrate (@FormatBitrate(_bitrate)):</span>
-            <input type="range" class="input" min="524288" max="8388608" step="524288" @bind="_bitrate" @bind:event="oninput" />
+            <label for="stream-bitrate" class="label">bitrate (@FormatBitrate(_bitrate)):</label>
+            <input id="stream-bitrate" type="range" class="input" min="524288" max="8388608" step="524288" @bind="_bitrate" @bind:event="oninput" />
         }
     </div>
 
@@ -145,7 +146,20 @@
         await LoadFromDb();
         StateHasChanged();
         await Task.Yield();
-        await JS.InvokeVoidAsync("HTMLDialogElement.prototype.showModal.call", _dialogRef);
+        await InBrowserAsync("controlMenu.openDialog");
+    }
+
+    /// <summary>An error of the browser that left here would end the whole page.</summary>
+    private async Task InBrowserAsync(string function)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync(function, _dialogRef);
+        }
+        catch (JSException ex)
+        {
+            Logger.LogWarning(ex, "The browser did not run {Function}", function);
+        }
     }
 
     private async Task LoadFromDb()
@@ -240,13 +254,10 @@
     private async Task OnConnect()
     {
         await OnConnectStream.InvokeAsync(CurrentSettings);
-        await JS.InvokeVoidAsync("HTMLDialogElement.prototype.close.call", _dialogRef);
+        await Close();
     }
 
-    private async Task Close()
-    {
-        await JS.InvokeVoidAsync("HTMLDialogElement.prototype.close.call", _dialogRef);
-    }
+    private Task Close() => InBrowserAsync("controlMenu.closeDialog");
 
     private static string FormatBitrate(int bps)
     {

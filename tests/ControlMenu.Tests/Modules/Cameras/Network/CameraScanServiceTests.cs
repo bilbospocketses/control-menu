@@ -125,6 +125,7 @@ public class CameraScanServiceTests
         Assert.Equal(ScanPhase.Complete, sut.Phase);
         Assert.Equal("192.168.1.51", Assert.Single(sut.Hits).IpAddress);
         _cameraSvc.Verify(s => s.UpdateLastSeenAsync(channels[0].Id), Times.Once);
+        _cameraSvc.Verify(s => s.UpdateLastSeenAsync(channels[1].Id), Times.Once);
     }
 
     [Theory]
@@ -171,23 +172,29 @@ public class CameraScanServiceTests
         Assert.Equal(ScanPhase.Complete, sut.Phase);
     }
 
-    [Fact]
-    public async Task AScanThatFails_SaysSo_AndTheNextOneRuns()
+    [Theory]
+    [InlineData(true)]  // the list of the network fails
+    [InlineData(false)] // the list of cameras fails
+    public async Task AScanThatFails_SaysSo_AndTheNextOneRuns(bool inNetwork)
     {
         _onvifDisc.Setup(d => d.ProbeAsync(It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new List<OnvifProbeResponse>());
         var sut = CreateSut();
-        _cameraSvc.SetupSequence(s => s.GetAllAsync())
-            .ThrowsAsync(new InvalidOperationException("the database is locked"))
-            .ReturnsAsync(Array.Empty<Camera>());
+        var problem = new InvalidOperationException("the database is locked");
+        if (inNetwork)
+            _network.SetupSequence(n => n.GetArpTableAsync(It.IsAny<CancellationToken>())).ThrowsAsync(problem).ReturnsAsync(Array.Empty<ArpEntry>());
+        else
+            _cameraSvc.SetupSequence(s => s.GetAllAsync()).ThrowsAsync(problem).ReturnsAsync(Array.Empty<Camera>());
         var events = new System.Collections.Concurrent.ConcurrentQueue<CameraScanEvent>();
         using var sub = sut.Subscribe(events.Enqueue);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(
-            () => sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") }));
+        // It throws nothing: no page would catch it.
+        await sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") });
 
         Assert.Equal(ScanPhase.Idle, sut.Phase);
-        Assert.Single(events, e => e is CameraScanCanceledEvent); // a page that shows "Scanning" stops showing it
+        // The last one is for a page that shows "Scanning": it stops showing it.
+        Assert.Equal([typeof(CameraScanStartedEvent), typeof(CameraScanErrorEvent), typeof(CameraScanCanceledEvent)], events.Select(e => e.GetType()));
+        Assert.Contains(new CameraScanErrorEvent("scan", "the database is locked"), events);
 
         await sut.StartOnvifOnlyScanAsync(new[] { Subnet("192.168.1.0/24") });
         Assert.Equal(ScanPhase.Complete, sut.Phase);

@@ -20,9 +20,12 @@ public sealed class NetworkScanService : INetworkScanService
     private ClientWebSocket? _ws;
     private CancellationTokenSource? _scanCts;
 
-    public NetworkScanService(WsScrcpyService wsscrcpy, ILogger<NetworkScanService> logger)
+    private readonly WsScrcpyAccess _access;
+
+    public NetworkScanService(WsScrcpyService wsscrcpy, WsScrcpyAccess access, ILogger<NetworkScanService> logger)
     {
         _wsscrcpy = wsscrcpy;
+        _access = access;
         _logger = logger;
     }
 
@@ -71,6 +74,9 @@ public sealed class NetworkScanService : INetworkScanService
     // Test hook: the socket of the latest scan.
     internal ClientWebSocket? TestOnlySocket { get { lock (_lock) return _ws; } }
 
+    // Test hook: done when nothing more comes from the latest scan.
+    internal Task TestOnlyReceiving { get; private set; } = Task.CompletedTask;
+
     private void Dispatch(ScanEvent evt)
     {
         Subscriber[] snapshot;
@@ -117,18 +123,12 @@ public sealed class NetworkScanService : INetworkScanService
         }
 
         string? baseUrl = null;
-        Uri wsUrl;
         try
         {
-            // Resolved here rather than read from a startup cache -- a scan has to reach whichever
-            // ws-scrcpy-web is configured now. Inside the try because the read touches the database.
+            // For the messages, and to tell a wrong address from one where nobody answers. Inside the
+            // try because the read touches the database.
             baseUrl = await _wsscrcpy.GetBaseUrlAsync(ct);
-            // UriBuilder handles trailing slashes, case-insensitive schemes, and
-            // any query-string quirks that a raw string Replace would miss.
-            var builder = new UriBuilder(baseUrl);
-            builder.Scheme = builder.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
-            builder.Path = builder.Path.TrimEnd('/') + "/ws-scan";
-            wsUrl = builder.Uri;
+            _ = new UriBuilder(baseUrl).Uri;
         }
         catch (Exception ex)
         {
@@ -136,21 +136,19 @@ public sealed class NetworkScanService : INetworkScanService
             return;
         }
 
-        var ws = new ClientWebSocket();
-        // A ws-scrcpy-web that stops answering in the middle of a scan answers no pings either; without
-        // this the scan would wait for it for ever.
-        ws.Options.KeepAliveTimeout = TimeSpan.FromSeconds(15);
+        ClientWebSocket ws;
         var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         try
         {
-            await ws.ConnectAsync(wsUrl, cts.Token);
+            ws = await _access.ConnectAsync("/ws-scan", cts.Token);
         }
         catch (Exception ex)
         {
-            ws.Dispose();
             cts.Dispose();
-            Dispatch(new ScanErrorEvent($"ws-scrcpy-web unreachable at {baseUrl} — {ex.Message}"));
+            Dispatch(new ScanErrorEvent(ex is WsScrcpyRefusedException
+                ? ex.Message
+                : $"ws-scrcpy-web unreachable at {baseUrl} — {ex.Message}"));
             return;
         }
 
@@ -168,15 +166,30 @@ public sealed class NetworkScanService : INetworkScanService
             type = "scan.start",
             subnets = subnets.Select(s => s.Raw).ToArray(),
         });
-        await ws.SendAsync(Encoding.UTF8.GetBytes(startJson), WebSocketMessageType.Text, true, cts.Token);
+        try
+        {
+            await ws.SendAsync(Encoding.UTF8.GetBytes(startJson), WebSocketMessageType.Text, true, cts.Token);
+        }
+        catch (WebSocketException)
+        {
+            // It has ended the connection already. The receive loop finds that out, too, and says why.
+        }
 
         // Fire-and-forget receive loop. The loop dispatches events to subscribers
         // and cleans up when the server closes the socket or an exception fires.
-        _ = Task.Run(() => ReceiveLoopAsync(ws, cts.Token));
+        TestOnlyReceiving = Task.Run(() => ReceiveLoopAsync(ws, baseUrl, cts.Token));
     }
 
-    private async Task ReceiveLoopAsync(ClientWebSocket ws, CancellationToken ct)
+    /// <summary>How ws-scrcpy-web closes a WebSocket that is not signed in.</summary>
+    private const int SignInRequired = 4401;
+
+    private const string EndedBeforeStart = "ws-scrcpy-web ended the connection before the scan started.";
+
+    private async Task ReceiveLoopAsync(ClientWebSocket ws, string baseUrl, CancellationToken ct)
     {
+        // Whether THIS scan has begun, or ended with a word of its own. The phase does not tell: it can
+        // still be Complete from the scan before.
+        var heard = false;
         var buffer = new byte[8192];
         try
         {
@@ -195,16 +208,21 @@ public sealed class NetworkScanService : INetworkScanService
 
                 if (result.MessageType == WebSocketMessageType.Close)
                 {
+                    if (!heard)
+                    {
+                        Dispatch(new ScanErrorEvent((int?)result.CloseStatus == SignInRequired
+                            ? WsScrcpyAccess.RefusalText(baseUrl) : EndedBeforeStart));
+                    }
                     // Server closed cleanly without dispatching scan.complete /
                     // scan.cancelled (SIGTERM'd mid-scan, container restart).
                     // Force Cancelled so subscribers unstick from Scanning.
-                    if (Phase is ScanPhase.Scanning or ScanPhase.Draining)
+                    else if (Phase is ScanPhase.Scanning or ScanPhase.Draining)
                     {
                         int count;
                         lock (_lock) count = _hits.Count;
                         Dispatch(new ScanCanceledEvent(count));
                     }
-                    break;
+                    return;
                 }
                 if (ms.Length == 0) continue;
 
@@ -215,12 +233,20 @@ public sealed class NetworkScanService : INetworkScanService
                 {
                     _logger.LogInformation("ws-scan frame: {Json}", LogSafe(json));
                     var evt = ParseServerMessage(json, _logger);
+                    if (evt is ScanStartedEvent or ScanCompleteEvent or ScanCanceledEvent or ScanErrorEvent) heard = true;
                     if (evt is not null) Dispatch(evt);
                 }
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "ws-scan: failed to process frame, skipping. Frame: {Json}", LogSafe(json));
                 }
+            }
+
+            // It was over before the loop first looked: then nothing above has said so.
+            if (!heard && !ct.IsCancellationRequested)
+            {
+                Dispatch(new ScanErrorEvent((int?)ws.CloseStatus == SignInRequired
+                    ? WsScrcpyAccess.RefusalText(baseUrl) : EndedBeforeStart));
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -234,6 +260,11 @@ public sealed class NetworkScanService : INetworkScanService
             // already reached a terminal state — ws-scrcpy-web sometimes closes the
             // WS abruptly after emitting scan.complete (no proper close handshake);
             // that's NOT an error the user needs to see.
+            if (!heard)
+            {
+                Dispatch(new ScanErrorEvent(EndedBeforeStart));
+                return;
+            }
             if (Phase is not (ScanPhase.Complete or ScanPhase.Cancelled))
             {
                 Dispatch(new ScanCanceledEvent(Hits.Count));

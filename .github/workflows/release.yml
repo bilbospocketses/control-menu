@@ -63,14 +63,17 @@ jobs:
         with:
           dotnet-version: 10.x
 
-      # The vpk CLI and the NuGet package `Velopack` (Directory.Packages.props)
-      # are of the same line, 1.2; the package is newer (1.2.161). Dependabot does
-      # not see this pin. `--msi` / `--instLocation PerMachine` are solidly
-      # supported on the 1.2.0 line (bundled WiX 5). Mirrors ws-scrcpy-web's pin.
+      # The vpk CLI is taken in the version of the NuGet package `Velopack`
+      # (Directory.Packages.props), so an update of the package moves both.
+      # `--msi` / `--instLocation PerMachine` need the 1.2 line (bundled WiX 5).
       - name: Install vpk CLI
+        shell: pwsh
         # Source-pinned to nuget.org + signature-validated via the repo nuget.config
         # (audit #15: nuget.org-only source + signatureValidationMode=require).
-        run: dotnet tool install -g vpk --version 1.2.0 --configfile nuget.config
+        run: |
+          $version = pwsh -NoProfile -File scripts/velopack-version.ps1
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          dotnet tool install -g vpk --version $version --configfile nuget.config
 
       # Restore + build per project directly (not via ControlMenu.sln) to
       # mirror the local-pack.ps1 approach (3x dotnet publish below).
@@ -117,6 +120,10 @@ jobs:
       - name: Stage runtime dependencies into publish/seed/
         shell: pwsh
         run: pwsh -NoProfile -File scripts/stage-seed.ps1
+
+      - name: Put the license texts beside the app
+        shell: pwsh
+        run: Copy-Item LICENSE, THIRD-PARTY-NOTICES.md publish
 
       - name: Upload unsigned inner exes (for Phase 4 signer)
         if: needs.prepare.outputs.signing_mode == 'signed'
@@ -180,6 +187,11 @@ jobs:
       - name: Check the default folder of the MSI
         shell: pwsh
         run: pwsh -NoProfile -File scripts/msi-default-programfiles.ps1 Releases/ControlMenu-${{ needs.prepare.outputs.channel }}.msi -Check
+
+      # A part by others that THIRD-PARTY-NOTICES.md does not name stops the release, with its name.
+      - name: Check the license texts in the package
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/assert-notices.ps1 Releases/ControlMenu-${{ needs.prepare.outputs.version }}-${{ needs.prepare.outputs.channel }}-full.nupkg
 
       - name: Upload unsigned MSI (for Phase 4 signer)
         if: needs.prepare.outputs.signing_mode == 'signed'
@@ -288,3 +300,4 @@ jobs:
             artifacts/windows-final/*.nupkg
             artifacts/windows-final/releases.${{ needs.prepare.outputs.channel }}.json
             SHA256SUMS
+          fail_on_unmatched_files: true

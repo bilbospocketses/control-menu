@@ -61,24 +61,13 @@ public sealed class BackupsInProgramFolder(IDataPathResolver paths, IServiceScop
     {
         try
         {
-            return File.Exists(twin) && ToolFileExchange.SameContent(backup, twin) && !IsSameFolder(backup, twin);
+            // A link holds nothing itself, and the backup it leads to may be this one.
+            return File.Exists(twin) && new FileInfo(twin).LinkTarget is null && ToolFileExchange.SameContent(backup, twin)
+                && !SameFolder.Are(Path.GetDirectoryName(backup)!, Path.GetDirectoryName(twin)!);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }
-    }
-
-    /// <summary>
-    /// Whether the two lie in one folder under two names. A junction, a mapped drive or a share can lead
-    /// back into the program folder, and then the "twin" is the backup itself. Paths cannot tell that; a
-    /// file can: made beside the twin, it must not appear beside the backup. Throws if it cannot be made.
-    /// </summary>
-    private static bool IsSameFolder(string backup, string twin)
-    {
-        // The name of an unfinished backup: never taken for a real one, and cleared later should it stay.
-        var probe = PartialBackup.For(Path.Combine(Path.GetDirectoryName(twin)!, "jellyfin_00000000_000000.db"));
-        using (new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.DeleteOnClose))
-            return File.Exists(Path.Combine(Path.GetDirectoryName(backup)!, Path.GetFileName(probe)));
     }
 }

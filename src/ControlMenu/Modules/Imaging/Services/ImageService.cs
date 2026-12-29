@@ -250,7 +250,7 @@ public class ImageService : IImageService
                 ["identify", "-format", $"%[pixel:p{{{options.SeedX},{options.SeedY}}}]", firstFrame], ct);
             var seedColor = seedResult.StandardOutput.Trim();
             if (seedColor.Length == 0)
-                throw new ImagingException("Could not sample the seed pixel colour");
+                throw new ImagingException("Could not sample the seed pixel color");
 
             // -alpha set guarantees an alpha channel exists; -fill none is the replacement
             // colour (fully transparent) for the floodfill operator. Each flag/value is a discrete
@@ -361,7 +361,7 @@ public class ImageService : IImageService
 
         var bounds = picture.CullRect;
         if (bounds.Width <= 0 || bounds.Height <= 0)
-            throw new ImagingException("SVG has no intrinsic size (empty CullRect)");
+            throw new ImagingException("This SVG has no size: its width or height comes out as zero, so it cannot be converted.");
 
         var info = new SKImageInfo(size, size, SKColorType.Rgba8888, SKAlphaType.Premul);
         using var bitmap = new SKBitmap(info);

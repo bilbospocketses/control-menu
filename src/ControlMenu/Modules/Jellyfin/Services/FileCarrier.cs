@@ -24,11 +24,13 @@ internal sealed class FileCarrier
     public Action<string, string> Copy { get; init; } = (source, target) => File.Copy(source, target, overwrite: false);
     public Action<string> Delete { get; init; } = File.Delete;
 
-    public Carried Carry(string source, string target)
+    /// <param name="cause">Why it failed, or null if it did not.</param>
+    public Carried Carry(string source, string target, out string? cause)
     {
+        cause = null;
         try
         {
-            if (File.Exists(target)) return SafeIfSame(source, target);
+            if (File.Exists(target)) return SafeIfSame(source, target, out cause);
 
             // To another drive, a move is a copy under the final name, which can be cut off.
             if (OnOneDrive(source, target))
@@ -39,12 +41,13 @@ internal sealed class FileCarrier
                     if (!File.Exists(source)) return Carried.Moved;
                     // Windows reports success, too, if it has copied the file but may not delete the old one.
                     if (ToolFileExchange.SameContent(source, target)) return Carried.Copied;
+                    cause = NotEqual(source);
                     File.Delete(target);
                     return Carried.Failed;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    if (File.Exists(target)) return SafeIfSame(source, target);
+                    if (File.Exists(target)) return SafeIfSame(source, target, out cause);
                 }
             }
 
@@ -52,12 +55,19 @@ internal sealed class FileCarrier
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            cause = ex.Message;
             return Carried.Failed;
         }
     }
 
-    private static Carried SafeIfSame(string source, string target) =>
-        ToolFileExchange.SameContent(source, target) ? Carried.Copied : Carried.Failed;
+    private static string NotEqual(string source) => $"The copy of {Path.GetFileName(source)} is not equal to it";
+
+    private static Carried SafeIfSame(string source, string target, out string? cause)
+    {
+        var same = ToolFileExchange.SameContent(source, target);
+        cause = same ? null : "another file has this name there";
+        return same ? Carried.Copied : Carried.Failed;
+    }
 
     private Carried CopyAndDelete(string source, string target)
     {
@@ -66,7 +76,7 @@ internal sealed class FileCarrier
         {
             Copy(source, unfinished);
             if (!ToolFileExchange.SameContent(source, unfinished))
-                throw new IOException($"The copy of {Path.GetFileName(source)} is not equal to it");
+                throw new IOException(NotEqual(source));
             FlushToDisk(unfinished);
             File.Move(unfinished, target, overwrite: false);
         }

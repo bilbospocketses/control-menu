@@ -170,7 +170,7 @@ public class JellyfinServiceMediaCardTests : IDisposable
         await service.GetMediaCardTargetsAsync(ApiConfig);
 
         var req = Assert.Single(requests);
-        Assert.Equal("secret-key", req.Headers.GetValues("X-Emby-Token").Single());
+        Assert.Equal("MediaBrowser Token=\"secret-key\"", req.Headers.GetValues("Authorization").Single());
         Assert.DoesNotContain("secret-key", req.RequestUri!.Query);
     }
 

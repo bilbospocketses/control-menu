@@ -53,7 +53,8 @@ jobs:
       - name: Hold non-security major bump for manual review
         if: >-
           steps.metadata.outputs.update-type == 'version-update:semver-major' &&
-          steps.metadata.outputs.ghsa-id == ''
+          steps.metadata.outputs.ghsa-id == '' &&
+          steps.metadata.outputs.dependency-group != 'actions'
         run: |
           gh pr edit "$PR_URL" --add-label "needs-manual-review"
           gh pr comment "$PR_URL" --body "Non-security major bump - auto-merge skipped; review and merge manually."

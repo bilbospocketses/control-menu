@@ -424,17 +424,35 @@ public class JellyfinService : IJellyfinService
     private static string CardBackupLibraryKey(string fileName) =>
         CardBackupStamp.Replace(Path.GetFileNameWithoutExtension(fileName), "");
 
+    /// <summary>The client for Jellyfin's API. It is registered to follow no redirect.</summary>
+    public const string HttpClientName = "jellyfin-api";
+
+    /// <summary>
+    /// Every request to Jellyfin's API. The key goes into the one header that Jellyfin 10.11 and 12 both take
+    /// (12 switches <c>X-Emby-Token</c> off), never into the address: those land in proxy logs and request
+    /// traces. Jellyfin URL-decodes what stands between the quotes.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendAsync(JellyfinApiConfig apiConfig, HttpMethod method, string url, CancellationToken ct, HttpContent? content = null)
+    {
+        using var request = new HttpRequestMessage(method, url) { Content = content };
+        request.Headers.Authorization = new("MediaBrowser", $"Token=\"{Uri.EscapeDataString(apiConfig.ApiKey.Trim())}\"");
+        var response = await _httpFactory.CreateClient(HttpClientName).SendAsync(request, ct);
+        if (JellyfinRedirectException.For(new Uri(url), response) is not { } leadsOn) return response;
+        response.Dispose();
+        throw leadsOn;
+    }
+
+    private async Task<string> GetStringAsync(JellyfinApiConfig apiConfig, string url, CancellationToken ct)
+    {
+        using var response = await SendAsync(apiConfig, HttpMethod.Get, url, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(ct);
+    }
+
     public async Task<IReadOnlyList<JellyfinPerson>> GetPersonsMissingImagesAsync(CancellationToken ct = default)
     {
-        var baseUrl = await _config.GetSettingAsync("jellyfin-base-url") ?? "http://127.0.0.1:8096";
-        var apiKey = await _config.GetSecretAsync("jellyfin-api-key");
-        if (apiKey is null) throw new InvalidOperationException("Jellyfin API key not configured");
-
-        var client = _httpFactory.CreateClient();
-        // API key goes in a header, never the URL query string (query strings land in proxy/access
-        // logs and request traces).
-        client.DefaultRequestHeaders.Add("X-Emby-Token", apiKey);
-        var json = await client.GetStringAsync($"{baseUrl}/emby/Persons", ct);
+        var apiConfig = await GetApiConfigAsync();
+        var json = await GetStringAsync(apiConfig, $"{apiConfig.BaseUrl}/Persons", ct);
 
         var persons = new List<JellyfinPerson>();
         using var doc = System.Text.Json.JsonDocument.Parse(json);
@@ -485,15 +503,14 @@ public class JellyfinService : IJellyfinService
         //  - No UserId guard. Refresh is not user-scoped, and the old guard silently turned the
         //    entire job into a no-op whenever jellyfin-user-id happened to be unset.
         //  - replaceAllImages=false so an existing image is never overwritten; this only fills gaps.
-        var client = _httpFactory.CreateClient();
-        client.DefaultRequestHeaders.Add("X-Emby-Token", apiConfig.ApiKey);
         var url = $"{apiConfig.BaseUrl}/Items/{Uri.EscapeDataString(personId)}/Refresh"
                   + "?metadataRefreshMode=FullRefresh"
                   + "&imageRefreshMode=FullRefresh"
                   + "&replaceAllImages=false";
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-        await client.PostAsync(url, content: null, timeoutCts.Token);
+        using var response = await SendAsync(apiConfig, HttpMethod.Post, url, timeoutCts.Token);
+        response.EnsureSuccessStatusCode();
     }
 
     // ---- My Media card regeneration -------------------------------------------------------
@@ -501,14 +518,6 @@ public class JellyfinService : IJellyfinService
     // The card is a collage Jellyfin builds itself (StripCollageBuilder), with the library name
     // baked into the pixels. Its provider only runs when the library has no primary image, which
     // is why regenerating one means delete-then-refresh rather than refresh alone.
-
-    private HttpClient CreateApiClient(JellyfinApiConfig apiConfig)
-    {
-        var client = _httpFactory.CreateClient();
-        // Header, never the query string -- query strings land in proxy logs and request traces.
-        client.DefaultRequestHeaders.Add("X-Emby-Token", apiConfig.ApiKey);
-        return client;
-    }
 
     private static string CardUrl(JellyfinApiConfig apiConfig, string libraryId) =>
         $"{apiConfig.BaseUrl}/Items/{Uri.EscapeDataString(libraryId)}/Images/Primary";
@@ -520,9 +529,7 @@ public class JellyfinService : IJellyfinService
         var userId = await ResolveUserIdAsync(apiConfig, ct)
             ?? throw new InvalidOperationException("Jellyfin reported no users, so there is no My Media row to read");
 
-        var client = CreateApiClient(apiConfig);
-        var json = await client.GetStringAsync(
-            $"{apiConfig.BaseUrl}/UserViews?userId={Uri.EscapeDataString(userId)}", ct);
+        var json = await GetStringAsync(apiConfig, $"{apiConfig.BaseUrl}/UserViews?userId={Uri.EscapeDataString(userId)}", ct);
 
         var targets = new List<MediaCardTarget>();
         using var doc = System.Text.Json.JsonDocument.Parse(json);
@@ -557,8 +564,7 @@ public class JellyfinService : IJellyfinService
     {
         if (!string.IsNullOrWhiteSpace(apiConfig.UserId)) return apiConfig.UserId;
 
-        var client = CreateApiClient(apiConfig);
-        var json = await client.GetStringAsync($"{apiConfig.BaseUrl}/Users", ct);
+        var json = await GetStringAsync(apiConfig, $"{apiConfig.BaseUrl}/Users", ct);
         using var doc = System.Text.Json.JsonDocument.Parse(json);
 
         string? firstUser = null;
@@ -587,8 +593,7 @@ public class JellyfinService : IJellyfinService
     public async Task<string?> BackupLibraryCardAsync(string libraryId, string libraryName,
         JellyfinApiConfig apiConfig, CancellationToken ct = default)
     {
-        var client = CreateApiClient(apiConfig);
-        using var response = await client.GetAsync(CardUrl(apiConfig, libraryId), ct);
+        using var response = await SendAsync(apiConfig, HttpMethod.Get, CardUrl(apiConfig, libraryId), ct);
 
         // Null tells the caller there is no card, and it then deletes whatever is there. Only a 404
         // means that. Jellyfin answers it both for a tile without an image and for one whose image
@@ -645,8 +650,7 @@ public class JellyfinService : IJellyfinService
 
     public async Task DeleteLibraryCardAsync(string libraryId, JellyfinApiConfig apiConfig, CancellationToken ct = default)
     {
-        var client = CreateApiClient(apiConfig);
-        using var response = await client.DeleteAsync(CardUrl(apiConfig, libraryId), ct);
+        using var response = await SendAsync(apiConfig, HttpMethod.Delete, CardUrl(apiConfig, libraryId), ct);
         response.EnsureSuccessStatusCode();
     }
 
@@ -670,10 +674,9 @@ public class JellyfinService : IJellyfinService
                   + "&imageRefreshMode=FullRefresh"
                   + "&replaceAllImages=false";
 
-        var client = CreateApiClient(apiConfig);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await client.PostAsync(url, content: null, timeoutCts.Token);
+        using var response = await SendAsync(apiConfig, HttpMethod.Post, url, timeoutCts.Token);
         response.EnsureSuccessStatusCode();
     }
 
@@ -695,12 +698,11 @@ public class JellyfinService : IJellyfinService
         // through a base64 decoder -- posting raw bytes returns 500 with
         // "System.FormatException ... ThrowBase64FormatException at ImageSaver.SaveImageToLocation".
         // Verified against the running server, 10.11.11.
-        var client = CreateApiClient(apiConfig);
         using var content = new StringContent(Convert.ToBase64String(bytes));
         content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue(mimeType);
         try
         {
-            using var response = await client.PostAsync(CardUrl(apiConfig, libraryId), content, ct);
+            using var response = await SendAsync(apiConfig, HttpMethod.Post, CardUrl(apiConfig, libraryId), ct, content);
             response.EnsureSuccessStatusCode();
         }
         catch
@@ -730,10 +732,8 @@ public class JellyfinService : IJellyfinService
 
     public async Task<bool> HasLibraryCardAsync(string libraryId, JellyfinApiConfig apiConfig, CancellationToken ct = default)
     {
-        var client = CreateApiClient(apiConfig);
         // HEAD: we only care that the image exists, not what it contains.
-        using var request = new HttpRequestMessage(HttpMethod.Head, CardUrl(apiConfig, libraryId));
-        using var response = await client.SendAsync(request, ct);
+        using var response = await SendAsync(apiConfig, HttpMethod.Head, CardUrl(apiConfig, libraryId), ct);
         return response.IsSuccessStatusCode;
     }
 }

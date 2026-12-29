@@ -14,8 +14,8 @@
 }
 
 .scan-chip.draining {
-    background: color-mix(in srgb, var(--warning-color, #d97706) 15%, transparent);
-    color: var(--warning-color, #d97706);
+    background: var(--warning-bg);
+    color: var(--warning-text);
 }
 
 .scan-chip.complete {

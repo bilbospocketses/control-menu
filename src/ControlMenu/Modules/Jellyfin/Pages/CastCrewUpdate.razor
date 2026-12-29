@@ -12,49 +12,50 @@
 <h1><i class="bi bi-people"></i> Cast & Crew Image Update</h1>
 <p class="page-subtitle">Updates images for all cast members, directors, and producers in Jellyfin media libraries. This process typically takes several hours to complete.</p>
 
-@if (_activeJob is not null)
+@if ((_activeJob ?? _endedJob) is { } shown)
 {
     <div class="job-panel">
         <div class="job-header">
-            <span class="job-status-badge @_activeJob.Status.ToString().ToLower()">
-                @_activeJob.Status
+            <span class="job-status-badge @shown.Status.ToString().ToLower()">
+                @shown.Status
             </span>
-            @if (_activeJob.StartedAt.HasValue)
+            @if (shown.StartedAt.HasValue)
             {
-                <span class="job-time">Started: @_activeJob.StartedAt.Value.ToLocalTime().ToString("g")</span>
+                <span class="job-time">Started: @shown.StartedAt.Value.ToLocalTime().ToString("g")</span>
             }
         </div>
 
-        @if (_activeJob.Status == JobStatus.Running || _activeJob.Status == JobStatus.Queued)
+        @if (shown.Status == JobStatus.Running || shown.Status == JobStatus.Queued)
         {
             <div class="progress-bar-container">
-                <div class="progress-bar-fill" style="width: @(_activeJob.Progress ?? 0)%"></div>
+                <div class="progress-bar-fill" style="width: @(shown.Progress ?? 0)%"></div>
             </div>
             <div class="progress-info">
-                <span>@(_activeJob.Progress ?? 0)%</span>
-                <span>@(_activeJob.ProgressMessage ?? "Waiting...")</span>
+                <span>@(shown.Progress ?? 0)%</span>
+                <span>@(shown.ProgressMessage ?? "Waiting...")</span>
             </div>
             <button class="btn btn-danger" @onclick="CancelJob">
                 <i class="bi bi-stop-circle"></i> Cancel
             </button>
         }
-        else if (_activeJob.Status == JobStatus.Completed)
+        else if (shown.Status == JobStatus.Completed)
         {
             <div class="job-complete">
                 <i class="bi bi-check-circle-fill"></i>
-                <p>Update completed at @_activeJob.CompletedAt?.ToLocalTime().ToString("g").</p>
+                <p>@CompletedText(shown)</p>
             </div>
         }
-        else if (_activeJob.Status == JobStatus.Failed)
+        else if (shown.Status == JobStatus.Failed)
         {
             <div class="job-failed">
                 <i class="bi bi-x-circle-fill"></i>
-                <p>@_activeJob.ErrorMessage</p>
+                <p>@shown.ErrorMessage</p>
             </div>
         }
     </div>
 }
-else
+
+@if (_activeJob is null)
 {
     <div class="start-panel">
         <div class="info-box">
@@ -139,9 +140,11 @@ else
     [Inject] private IServiceScopeFactory ScopeFactory { get; set; } = default!;
     [Inject] private ILogger<CastCrewUpdate> Logger { get; set; } = default!;
     [Inject] private ControlMenu.Common.Paths.IDataPathResolver Paths { get; set; } = default!;
+    [Inject] private IJellyfinDirectoryResolver Directories { get; set; } = default!;
     [Inject] private IHostApplicationLifetime Lifetime { get; set; } = default!;
 
     private Job? _activeJob;
+    private Job? _endedJob;
     private List<Job> _recentJobs = [];
     private List<OperationLogEntry> _recentLogs = [];
     private bool _starting;
@@ -202,10 +205,33 @@ else
             .Take(10)
             .ToList();
 
-        _recentLogs = OperationLogger.GetRecentLogs(10, Paths)
+        // The newest one only: an older result in its place would be taken for its own.
+        _endedJob = _recentJobs.FirstOrDefault() is { } newest && HasAResult(newest) ? newest : null;
+
+        _recentLogs = OperationLogger.GetRecentLogs(10, await Directories.GetLogDirectoryAsync(), OperationLogger.GetDefaultLogDirectory(Paths))
             .Where(l => l.Operation == "cast-crew-update")
             .ToList();
     }
+
+    /// <summary>A canceled job is stored as a failed one.</summary>
+    private static bool HasAResult(Job job) => job.Status == JobStatus.Completed || (job.Status == JobStatus.Failed && !job.CancellationRequested);
+
+    private static string CompletedText(Job job)
+    {
+        var time = job.CompletedAt?.ToLocalTime().ToString("g");
+        return ReadResult(job.ResultData) is { Errors: > 0 } result
+            ? $"Update finished at {time}. {result.Errors:N0} of {result.Total:N0} images could not be requested; the log says why."
+            : $"Update completed at {time}.";
+    }
+
+    private static JobResult? ReadResult(string? data)
+    {
+        if (data is null) return null;
+        try { return System.Text.Json.JsonSerializer.Deserialize<JobResult>(data); }
+        catch (System.Text.Json.JsonException) { return null; }
+    }
+
+    private sealed record JobResult(int Total, int Errors);
 
     private async Task StartJob()
     {
@@ -227,7 +253,8 @@ else
                 var scopePaths = scope.ServiceProvider.GetRequiredService<ControlMenu.Common.Paths.IDataPathResolver>();
                 var tzSetting = await config.GetSettingAsync("app-timezone");
                 var utcOffset = OperationLogger.ParseTimezoneOffset(tzSetting);
-                using var opLog = OperationLogger.Create("cast-crew-update", utcOffset, scopePaths);
+                var logFolder = await scope.ServiceProvider.GetRequiredService<IJellyfinDirectoryResolver>().GetLogDirectoryAsync();
+                using var opLog = OperationLogger.Create("cast-crew-update", utcOffset, logFolder, OperationLogger.GetDefaultLogDirectory(scopePaths));
                 var jellyfinService = scope.ServiceProvider.GetRequiredService<IJellyfinService>();
                 var jobService = scope.ServiceProvider.GetRequiredService<IBackgroundJobService>();
                 var emailService = scope.ServiceProvider.GetRequiredService<IEmailService>();

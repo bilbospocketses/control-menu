@@ -187,6 +187,68 @@ public class DeviceQuickScanServiceTests
         Assert.Empty(_handler.Discovered);
     }
 
+    private static Device Phone(int port = 5555) => new()
+    {
+        Id = Guid.NewGuid(), Name = "phone", MacAddress = "aa-bb-cc-dd-ee-02", ModuleId = "android-devices", AdbPort = port, LastKnownIp = "10.0.0.5",
+    };
+
+    private void Network((string Ip, string Mac)[] arp, params (string Ip, int Port)[] advertised)
+    {
+        _net.Setup(n => n.GetArpTableAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<ArpEntry>)arp.Select(a => new ArpEntry(a.Ip, a.Mac, "dynamic")).ToList());
+        _adb.Setup(a => a.ScanMdnsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(advertised.Select(a => new MdnsAdbDevice("svc", a.Ip, a.Port)).ToList());
+    }
+
+    [Theory]
+    [InlineData(5555, 0)]  // its port is one of the two: it stays
+    [InlineData(4444, 1)]  // it is neither: the first one is taken
+    public async Task OneDeviceWithTwoPorts_KeepsOne_OnASecondScanToo(int saved, int changed)
+    {
+        var phone = Phone(saved);
+        Network([("10.0.0.5", "aa-bb-cc-dd-ee-02")], ("10.0.0.5", 5555), ("10.0.0.5", 37123));
+
+        var first = await Create().RunMdnsAndMergeAsync([phone]);
+        var second = await Create().RunMdnsAndMergeAsync([phone]);
+
+        Assert.Equal((new DeviceQuickScanResult(1, changed, 0), new DeviceQuickScanResult(1, 0, 0)), (first, second));
+        Assert.Equal(5555, phone.AdbPort);
+        _devices.Verify(d => d.UpdateDeviceAsync(phone), Times.Exactly(changed));
+    }
+
+    [Fact]
+    public async Task ANewDevice_AtTheOldAddressOfOneThatIsAway_IsListed()
+    {
+        Network([("10.0.0.5", "aa-bb-cc-dd-ee-99")], ("10.0.0.5", 5555));
+
+        var result = await Create().RunMdnsAndMergeAsync([Phone()]);
+
+        Assert.Equal(new DeviceQuickScanResult(0, 0, 1), result);
+        Assert.Equal("aa-bb-cc-dd-ee-99", Assert.Single(_handler.Discovered).Mac);
+    }
+
+    [Fact]
+    public async Task ACarriedOverRow_WithAnotherMacThanTheRegisteredOne_StaysAtItsAddress()
+    {
+        _handler.SeedDiscovered(new DiscoveredDevice("other", "10.0.0.5", 5555, "aa-bb-cc-dd-ee-99", "tcp"));
+        Network([]);
+
+        await Create().RunMdnsAndMergeAsync([Phone()]);
+
+        Assert.Equal("other", Assert.Single(_handler.Discovered).ServiceName);
+    }
+
+    [Fact]
+    public async Task ARegisteredDeviceWithoutAnArpRow_IsNeitherListedNorCountedAsNew()
+    {
+        Network([], ("10.0.0.5", 5555));
+
+        var result = await Create().RunMdnsAndMergeAsync([Phone()]);
+
+        Assert.Equal(0, result.NewOnNetwork);
+        Assert.Empty(_handler.Discovered);
+    }
+
     [Fact]
     public async Task CarryOverDiscovered_AtTheNewAddressOfARegisteredDevice_IsDropped()
     {

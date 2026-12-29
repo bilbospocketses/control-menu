@@ -29,6 +29,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton(config.Object);
             Services.AddSingleton(Mock.Of<IJellyfinService>());
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
 
@@ -54,6 +55,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton(config.Object);
             Services.AddSingleton(Mock.Of<IJellyfinService>());
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
 
@@ -91,6 +93,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton(Mock.Of<IConfigurationService>());
             Services.AddSingleton(jellyfin.Object);
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
             await cut.Find("button.btn-primary").ClickAsync(new());
@@ -134,6 +137,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton<IJellyfinService>(new JellyfinService(
                 docker.Object, config.Object, Mock.Of<IHttpClientFactory>(), Mock.Of<IDependencyPathResolver>(), directories.Object));
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
             await cut.Find("button.btn-primary").ClickAsync(new());
@@ -166,6 +170,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton(Mock.Of<IConfigurationService>());
             Services.AddSingleton(jellyfin.Object);
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
             await cut.Find("button.btn-primary").ClickAsync(new());
@@ -206,6 +211,7 @@ public class DatabaseUpdatePageTests : BunitContext
             Services.AddSingleton(Mock.Of<IConfigurationService>());
             Services.AddSingleton(jellyfin.Object);
             Services.AddSingleton<IDataPathResolver>(new TestPathResolver(temp));
+            Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(temp)));
 
             var cut = Render<DatabaseUpdate>();
             await cut.Find("button.btn-primary").ClickAsync(new());

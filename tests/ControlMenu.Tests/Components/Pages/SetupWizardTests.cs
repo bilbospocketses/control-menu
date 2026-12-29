@@ -35,7 +35,7 @@ public class SetupWizardTests : BunitContext
         Services.AddSingleton(cameras.Object);
         Services.AddSingleton(Mock.Of<ICameraScanService>());
         Services.AddSingleton(Mock.Of<ICameraChangeNotifier>());
-        Services.AddSingleton(new SubnetDetectionClient(null!, null!));
+        Services.AddSingleton(new SubnetDetectionClient(null!));
     }
 
     private static IElement Button(IRenderedComponent<SetupWizard> cut, string text) =>

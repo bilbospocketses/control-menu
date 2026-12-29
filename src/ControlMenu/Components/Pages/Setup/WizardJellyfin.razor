@@ -7,9 +7,9 @@
        Leave blank if you don't use Jellyfin.</p>
 
     <div class="form-group">
-        <label>Docker Compose Path</label>
+        <label for="compose-path">Docker Compose Path</label>
         <div style="display: flex; gap: 0.5rem; align-items: center;">
-            <input class="form-control" style="max-width: 400px;"
+            <input id="compose-path" class="form-control" style="max-width: 400px;"
                    placeholder="/path/to/docker-compose.yml"
                    @bind="_composePath" />
             <button class="btn btn-secondary btn-sm" @onclick="ParseCompose" disabled="@_parsing">
@@ -27,16 +27,16 @@
     @if (!string.IsNullOrEmpty(_containerName))
     {
         <div class="form-group">
-            <label>Container Name <span class="form-hint">(auto-detected)</span></label>
-            <input class="form-control" style="max-width: 400px;" value="@_containerName" readonly />
+            <label for="container-name">Container Name <span class="form-hint">(auto-detected)</span></label>
+            <input id="container-name" class="form-control" style="max-width: 400px;" value="@_containerName" readonly />
         </div>
     }
 
     @if (!string.IsNullOrEmpty(_dbPath))
     {
         <div class="form-group">
-            <label>Database Path <span class="form-hint">(auto-detected)</span></label>
-            <input class="form-control" style="max-width: 400px;" value="@_dbPath" readonly />
+            <label for="database-path">Database Path <span class="form-hint">(auto-detected)</span></label>
+            <input id="database-path" class="form-control" style="max-width: 400px;" value="@_dbPath" readonly />
         </div>
     }
 
@@ -48,15 +48,15 @@
     </p>
 
     <div class="form-group">
-        <label>Base URL</label>
-        <input class="form-control" style="max-width: 400px;"
+        <label for="jellyfin-url">Base URL</label>
+        <input id="jellyfin-url" class="form-control" style="max-width: 400px;"
                placeholder="http://127.0.0.1:8096"
                @bind="_baseUrl" />
     </div>
 
     <div class="form-group">
-        <label>API Key</label>
-        <input type="password" class="form-control" style="max-width: 400px;"
+        <label for="jellyfin-api-key">API Key</label>
+        <input id="jellyfin-api-key" type="password" class="form-control" style="max-width: 400px;"
                placeholder="Enter Jellyfin API key..."
                @bind="_apiKey" />
         @if (_apiKeyUnreadable)
@@ -66,16 +66,16 @@
     </div>
 
     <div class="form-group">
-        <label>User ID</label>
-        <input class="form-control" style="max-width: 400px;"
+        <label for="jellyfin-user-id">User ID</label>
+        <input id="jellyfin-user-id" class="form-control" style="max-width: 400px;"
                placeholder="Jellyfin user ID (for person image refresh)"
                @bind="_userId" />
         <div class="form-hint">Find in Jellyfin Dashboard > Users > click user > the GUID in the URL.</div>
     </div>
 
     <div class="form-group">
-        <label>Backup Retention (days)</label>
-        <input type="number" class="form-control" style="max-width: 120px;"
+        <label for="backup-retention">Backup Retention (days)</label>
+        <input id="backup-retention" type="number" class="form-control" style="max-width: 120px;"
                min="@DatabaseBackups.MinRetentionDays" max="@DatabaseBackups.MaxRetentionDays"
                @bind="_retentionDays" />
         @if (!DatabaseBackups.IsValidRetention(_retentionDays))

@@ -1,5 +1,6 @@
 .add-tcp-dialog {
-    min-width: 32rem;
+    /* The smaller one: a min-width wins over max-width, and both sides were cut off in a narrow window. */
+    min-width: min(32rem, 90vw);
     max-width: 90vw;
     max-height: 90vh;
     overflow-y: auto;

@@ -1,10 +1,10 @@
 @using ControlMenu.Services.Network
 
-<div class="dialog-overlay" @onclick="Cancel">
+<Modal Label="Add subnet" OnDismiss="Cancel" CloseOnOutsideClick="true">
     <div class="dialog" @onclick:stopPropagation="true">
         <h3>Add subnet</h3>
         <div class="form-group">
-            <input class="form-control @(_error is null ? "" : "is-invalid")"
+            <input aria-label="Subnet" class="form-control @(_error is null ? "" : "is-invalid")"
                    placeholder="192.168.1.0/24 or 192.168.1.10-50 or 192.168.1.5"
                    @bind="Input" @bind:event="oninput" />
             @if (_error is not null)
@@ -26,7 +26,7 @@
             <button class="btn btn-primary" disabled="@(_parsed is null)" @onclick="Save">Add</button>
         </div>
     </div>
-</div>
+</Modal>
 
 @code {
     [Parameter] public EventCallback<ParsedSubnet> OnSave { get; set; }

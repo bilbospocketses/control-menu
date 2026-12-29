@@ -1,0 +1,46 @@
+@inject IJSRuntime JS
+@inject ILogger<Modal> Logger
+
+@* A window over the page: a <dialog> in the place of the dark layer, with the box as its content. The browser
+   keeps Tab inside it. wwwroot/js/dialog.js opens it, tells it of Esc and gives the focus back when it is gone. *@
+<dialog @ref="_dialog" class="@OverlayClass" aria-label="@Label"
+        @onclick="ClickBeside" @oncancel="OnEsc" @oncancel:preventDefault>
+    @ChildContent
+</dialog>
+
+@code {
+    /// <summary>The box. Its clicks have to stop there, or each one counts as a click beside it.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter] public string OverlayClass { get; set; } = "dialog-overlay";
+
+    /// <summary>Takes the window away. Without it, only the buttons in the box do.</summary>
+    [Parameter] public EventCallback OnDismiss { get; set; }
+
+    [Parameter] public bool CloseOnOutsideClick { get; set; }
+
+    /// <summary>It is saving, deleting or checking: Esc does not close it now.</summary>
+    [Parameter] public bool Busy { get; set; }
+
+    private ElementReference _dialog;
+
+    private EventCallback<MouseEventArgs> ClickBeside =>
+        CloseOnOutsideClick ? EventCallback.Factory.Create<MouseEventArgs>(this, () => OnDismiss.InvokeAsync()) : default;
+
+    private Task OnEsc() => Busy ? Task.CompletedTask : OnDismiss.InvokeAsync();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            await JS.InvokeVoidAsync("controlMenu.openModal", _dialog);
+        }
+        catch (JSException ex) // left here it would end the whole page
+        {
+            Logger.LogWarning(ex, "The browser did not open the window {Label}", Label);
+        }
+    }
+}

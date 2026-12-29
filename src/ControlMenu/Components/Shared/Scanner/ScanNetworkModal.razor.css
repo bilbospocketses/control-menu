@@ -1,4 +1,4 @@
-::deep .dialog-large {
+.dialog-large {
     width: 720px;
     max-width: 95vw;
     max-height: 85vh;
@@ -29,7 +29,7 @@
 }
 
 .dialog-header .btn-close:hover {
-    color: var(--text-color);
+    color: var(--text-primary);
 }
 
 .dialog-body {
@@ -62,13 +62,13 @@
 
 .subnet-row > code {
     flex: 1;
-    font-family: var(--font-mono, monospace);
+    font-family: monospace;
 }
 
 .btn-link {
     background: none;
     border: none;
-    color: var(--link-color, #2563eb);
+    color: var(--accent-color);
     cursor: pointer;
     text-decoration: underline;
     padding: 0;

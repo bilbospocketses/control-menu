@@ -69,7 +69,7 @@
                             else if (isConfigurable)
                             {
                                 <div style="display:flex; gap:0.4rem; align-items:center;">
-                                    <input class="form-control" style="min-width:200px; font-size:0.85rem;"
+                                    <input class="form-control" aria-label="@($"Install path of {dep.Name}")" style="min-width:200px; font-size:0.85rem;"
                                            value="@(_installPaths.GetValueOrDefault(dep.Name, ""))"
                                            @onchange="e => OnPathChanged(dep.Name, dep.ModuleId, e)" />
                                     <button class="btn btn-secondary btn-sm" title="Reset to default"
@@ -104,7 +104,7 @@
                             </button>
                             @if (dep.ProjectHomeUrl is not null)
                             {
-                                <a class="btn btn-secondary btn-sm" href="@dep.ProjectHomeUrl"
+                                <a class="btn btn-secondary btn-sm" href="@dep.ProjectHomeUrl" aria-label="@($"Website of {dep.Name}")"
                                    target="_blank" rel="noopener">
                                     <i class="bi bi-box-arrow-up-right"></i>
                                 </a>
@@ -118,7 +118,7 @@
 
     @if (_showUpdateDialog)
     {
-        <div class="modal-overlay">
+        <Modal Label="Download &amp; Install" OverlayClass="modal-overlay" OnDismiss="CancelUpdate">
             <div class="modal-dialog">
                 @if (_resolvedAsset is null)
                 {
@@ -134,27 +134,29 @@
                     </div>
                 }
             </div>
-        </div>
+        </Modal>
     }
 
     @if (_unverified is not null)
     {
-        <div class="modal-overlay">
+        @* A security question: neither a click beside it nor Esc is an answer. *@
+        <Modal Label="@UnverifiedTitle(_unverified)" OverlayClass="modal-overlay">
             <div class="modal-dialog">
-                <h3>@_unverified.ConfirmTool @_unverified.ConfirmVersion could not be cryptographically verified</h3>
+                <h3>@UnverifiedTitle(_unverified)</h3>
                 @if (_unverified.ConfirmMissingSigner is { } signer)
                 {
                     <p>
                         <strong>@_unverified.ConfirmTool</strong> is normally signed by
-                        <code>@signer</code>, but Control Menu found no signature in this download from
-                        <code>@_unverified.ConfirmHost</code>. On Windows, do not install it unless you
+                        <code>@signer</code>, but Control Menu
+                        @(_unverified.ConfirmSignatureProblem is null ? "found no signature in" : "could not read the signature of") this download from
+                        <code>@_unverified.ConfirmHost</code>@(_unverified.ConfirmSignatureProblem is { } cause ? $": {cause}" : ""). On Windows, do not install it unless you
                         know why.
                     </p>
                 }
                 else if (_unverified.ConfirmChecksumPublished)
                 {
                     <p>
-                        Control Menu could not find a checksum for this download in the maker's list. All that
+                        @(_unverified.ConfirmChecksumProblem ?? "Control Menu could not find a checksum for this download in the maker's list.") All that
                         is known is that it arrived over HTTPS from the expected source
                         (<code>@_unverified.ConfirmHost</code>). Cancel and try again later, or install it only
                         if you trust it as delivered.
@@ -179,7 +181,7 @@
                     <button class="btn btn-primary" @onclick="ConfirmUnverified">Install anyway</button>
                 </div>
             </div>
-        </div>
+        </Modal>
     }
 </div>
 
@@ -214,6 +216,7 @@
     private string _dockerPath = "";
 
     [Inject] private ModuleDiscoveryService ModuleDiscovery { get; set; } = default!;
+    [Inject] private ILogger<DependencyManagement> Logger { get; set; } = default!;
 
     protected override async Task OnInitializedAsync()
     {
@@ -259,14 +262,15 @@
 
         var results = await DepManager.CheckAllAsync();
         var updates = results.Count(r => r.Status == DependencyStatus.UpdateAvailable);
-        var failed = results.Count(r => r.Status == DependencyStatus.CheckFailed && !IsExternallyConfigured(r.Name));
+        var failed = results.Where(r => r.Status == DependencyStatus.CheckFailed && !IsExternallyConfigured(r.Name))
+            .Select(r => r.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
 
         _checkingAll = false;
         ShowSaveMessage(
-            failed > 0 ? $"{updates} update(s) available, {failed} check(s) failed"
+            failed.Count > 0 ? $"{updates} update(s) available, {failed.Count} check(s) failed: {string.Join(", ", failed)}"
                 : updates > 0 ? $"{updates} update(s) available"
                 : "All dependencies up to date",
-            isError: failed > 0);
+            isError: failed.Count > 0);
 
         await LoadDependencies();
     }
@@ -289,14 +293,25 @@
         _resolvedAsset = null;
         StateHasChanged();
 
-        var asset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
+        AssetMatch? asset = null;
+        string? problem = null;
+        try
+        {
+            asset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
+            if (asset is null) problem = $"Could not resolve download for {dep.Name}";
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The download for {Tool} could not be found", dep.Name);
+            problem = $"Could not find the download for {dep.Name}: {ex.Message}";
+        }
         if (_updateTargetId != dep.Id) return; // the window belongs to another tool by now
 
         _resolvedAsset = asset;
-        if (asset is null)
+        if (problem is not null)
         {
             _showUpdateDialog = false;
-            Notice.Show($"Could not resolve download for {dep.Name}", "alert-danger", dismissMs: 10000);
+            Notice.Show(problem, "alert-danger", dismissMs: 10000);
         }
 
         StateHasChanged();
@@ -341,6 +356,9 @@
         await LoadDependencies();
     }
 
+    private static string UnverifiedTitle(UpdateResult result) =>
+        $"{result.ConfirmTool} {result.ConfirmVersion} could not be cryptographically verified";
+
     private void CancelUpdate()
     {
         _showUpdateDialog = false;
@@ -371,66 +389,81 @@
             .ToList();
 
         int succeeded = 0;
-        int failed = 0;
+        var failures = new List<string>();
         var skipped = new List<string>();
 
-        foreach (var dep in toUpdate)
+        try
         {
-            _updateProgress++;
-            StateHasChanged();
-
-            var asset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
-            if (asset is null)
+            foreach (var dep in toUpdate)
             {
-                failed++;
-                continue;
-            }
+                _updateProgress++;
+                StateHasChanged();
 
-            var result = await DepManager.DownloadAndInstallAsync(dep.Id, asset);
-            if (result.Outcome == UpdateOutcome.NeedsUnverifiedConfirmation)
-            {
-                // Cannot verify this dep automatically — skip it so the user
-                // can update it individually and accept the Tier-4 dialog.
-                skipped.Add(dep.Name);
-                continue;
+                try
+                {
+                    var asset = await DepManager.ResolveDownloadAssetAsync(dep.Id);
+                    if (asset is null)
+                    {
+                        failures.Add($"{dep.Name} (no file that fits this computer)");
+                        continue;
+                    }
+
+                    var result = await DepManager.DownloadAndInstallAsync(dep.Id, asset);
+                    // Cannot verify this dep automatically — skip it so the user
+                    // can update it individually and accept the Tier-4 dialog.
+                    if (result.Outcome == UpdateOutcome.NeedsUnverifiedConfirmation) skipped.Add(dep.Name);
+                    else if (result.Success) succeeded++;
+                    else failures.Add($"{dep.Name} ({result.ErrorMessage})");
+                }
+                catch (Exception ex) // of this tool; the next one is tried
+                {
+                    Logger.LogWarning(ex, "The update of {Tool} failed", dep.Name);
+                    failures.Add($"{dep.Name} ({ex.Message})");
+                }
             }
-            if (result.Success)
-                succeeded++;
-            else
-                failed++;
         }
-
-        _updatingAll = false;
+        finally
+        {
+            _updatingAll = false;
+        }
         await LoadDependencies();
+
+        var summary = $"Updated {succeeded}{(failures.Count > 0 ? $", failed {failures.Count}: {string.Join(", ", failures)}" : "")}";
 
         if (skipped.Count > 0)
         {
             var names = skipped.Count == 1 ? skipped[0] : $"{string.Join(", ", skipped[..^1])} and {skipped[^1]}";
             ShowSaveMessage(
-                $"Updated {succeeded}{(failed > 0 ? $", failed {failed}" : "")}. {names} "
+                $"{summary}. {names} "
                     + (skipped.Count == 1 ? "needs your confirmation: update it by itself." : "need your confirmation: update them one by one."),
-                isError: failed > 0 || succeeded == 0);
+                isError: failures.Count > 0 || succeeded == 0);
             return;
         }
 
         ShowSaveMessage(
-            failed == 0
-                ? $"Updated {succeeded} dependenc{(succeeded == 1 ? "y" : "ies")} successfully"
-                : $"Updated {succeeded}, failed {failed}",
-            failed > 0);
+            failures.Count == 0 ? $"Updated {succeeded} dependenc{(succeeded == 1 ? "y" : "ies")} successfully" : summary,
+            failures.Count > 0);
     }
 
     private async Task OnPathChanged(string name, string moduleId, ChangeEventArgs e)
     {
         var newPath = e.Value?.ToString()?.Trim() ?? "";
+        if (newPath.Length == 0)
+        {
+            await ResetPath(name, moduleId);
+            return;
+        }
         _installPaths[name] = newPath;
-        if (!string.IsNullOrEmpty(newPath))
-            await DepManager.SetInstallPathAsync(name, newPath);
+        await DepManager.SetInstallPathAsync(name, newPath);
         ShowSaveMessage($"{name} install path saved.");
     }
 
     private async Task ResetPath(string name, string moduleId)
     {
+        // Drawn once as empty, else an emptied field that showed the default would stay empty on the screen. Blazor
+        // draws when the handler first waits: the empty text has to stand there then, with no other wait before this one.
+        _installPaths[name] = "";
+        await Task.Yield();
         await DepManager.SetInstallPathAsync(name, "");
         var defaultPath = DepManager.GetInstallPath(name, moduleId) ?? "";
         _installPaths[name] = defaultPath;

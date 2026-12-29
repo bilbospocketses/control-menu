@@ -87,6 +87,44 @@ public class CameraServiceTests : IDisposable
         _notifier.Verify(n => n.NotifyChanged(), Times.Once);
     }
 
+    [Theory]
+    [InlineData("rtsp://10.0.0.5:554/a/b?c=1&d=2", "rtsp://10.0.0.5:8554/a/b?c=1&d=2")]
+    [InlineData("rtsp://10.0.0.5/a/b?t=10:30", "rtsp://10.0.0.5:8554/a/b?t=10:30")]
+    [InlineData("rtsps://10.0.0.5:322/live", "rtsps://10.0.0.5:8554/live")]
+    [InlineData("rtsp://10.0.0.5", "rtsp://10.0.0.5:8554")]
+    [InlineData("rtsp://[fd00::5]:554/live", "rtsp://[fd00::5]:8554/live")]
+    [InlineData("rtsp://u:p@10.0.0.5:554/live", "rtsp://u:p@10.0.0.5:8554/live")]
+    [InlineData(null, null)]
+    public async Task AChangedPort_GoesIntoTheStreamAddress(string? before, string? after)
+    {
+        var camera = NewCamera();
+        camera.RtspStreamUrl = before;
+        var id = (await _sut.AddAsync(camera, "u", "p")).Id;
+        var changed = (await _sut.GetAsync(id))!;
+        changed.Port = 8554;
+
+        await _sut.UpdateAsync(changed);
+
+        var stored = (await _sut.GetAsync(id))!;
+        Assert.Equal((8554, after), (stored.Port, stored.RtspStreamUrl));
+    }
+
+    /// <summary>The list can show another port than the one the stream comes from.</summary>
+    [Fact]
+    public async Task AnUnchangedPort_LeavesTheStreamAlone()
+    {
+        var camera = NewCamera();
+        camera.RtspStreamUrl = "rtsp://10.0.0.5:8554/live";
+        var id = (await _sut.AddAsync(camera, "u", "p")).Id;
+        var changed = (await _sut.GetAsync(id))!;
+        changed.Name = "Garden";
+
+        await _sut.UpdateAsync(changed);
+
+        var stored = (await _sut.GetAsync(id))!;
+        Assert.Equal(("Garden", 554, "rtsp://10.0.0.5:8554/live"), (stored.Name, stored.Port, stored.RtspStreamUrl));
+    }
+
     [Fact]
     public async Task SetCredentialsAsync_NotifiesOnce_AfterBothSecretsAreStored()
     {
@@ -101,6 +139,25 @@ public class CameraServiceTests : IDisposable
         await _sut.SetCredentialsAsync(id, "admin", "new");
 
         Assert.Equal([$"camera-{id:N}-username", $"camera-{id:N}-password", "notify"], calls);
+    }
+
+    /// <summary>Two encrypted empty texts would count as unreadable under another account.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEmptyLogin_IsNotStored_AndTheOldOneGoes(bool add)
+    {
+        var id = Guid.NewGuid();
+        var camera = NewCamera();
+        camera.Id = id;
+
+        if (add) await _sut.AddAsync(camera, "", "");
+        else await _sut.SetCredentialsAsync(id, "", "");
+
+        _config.Verify(c => c.SetSecretAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()), Times.Never);
+        _config.Verify(c => c.DeleteSettingAsync($"camera-{id:N}-username", "cameras"), Times.Once);
+        _config.Verify(c => c.DeleteSettingAsync($"camera-{id:N}-password", "cameras"), Times.Once);
+        _notifier.Verify(n => n.NotifyChanged(), Times.Once);
     }
 
     [Fact]

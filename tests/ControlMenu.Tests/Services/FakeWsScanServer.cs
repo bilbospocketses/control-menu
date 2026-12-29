@@ -51,14 +51,16 @@ public sealed class FakeWsScanServer : IAsyncDisposable
     {
         try
         {
-            var ctx = await _listener.GetContextAsync();
-            if (ctx.Request.IsWebSocketRequest && ctx.Request.Url?.AbsolutePath == "/ws-scan")
+            // The start page is asked for first; it hands out no token here, as in an old version.
+            while (true)
             {
-                var wsCtx = await ctx.AcceptWebSocketAsync(subProtocol: null);
-                _socketTcs.TrySetResult(wsCtx.WebSocket);
-            }
-            else
-            {
+                var ctx = await _listener.GetContextAsync();
+                if (ctx.Request.IsWebSocketRequest && ctx.Request.Url?.AbsolutePath == "/ws-scan")
+                {
+                    var wsCtx = await ctx.AcceptWebSocketAsync(subProtocol: null);
+                    _socketTcs.TrySetResult(wsCtx.WebSocket);
+                    return;
+                }
                 ctx.Response.StatusCode = 404;
                 ctx.Response.Close();
             }

@@ -121,6 +121,7 @@ else
     [Inject] private IJellyfinService JellyfinService { get; set; } = default!;
     [Inject] private IConfigurationService Config { get; set; } = default!;
     [Inject] private ControlMenu.Common.Paths.IDataPathResolver Paths { get; set; } = default!;
+    [Inject] private IJellyfinDirectoryResolver Directories { get; set; } = default!;
 
     private List<ProgressStep> _steps = [];
     private bool _running;
@@ -140,7 +141,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         _retentionDays = DatabaseBackups.ReadRetention(await Config.GetSettingAsync("jellyfin-backup-retention-days"));
-        _recentLogs = OperationLogger.GetRecentLogs(10, Paths)
+        _recentLogs = OperationLogger.GetRecentLogs(10, await Directories.GetLogDirectoryAsync(), OperationLogger.GetDefaultLogDirectory(Paths))
             .Where(l => l.Operation == "db-date-update")
             .ToList();
 
@@ -182,7 +183,8 @@ else
 
         var tzSetting = await Config.GetSettingAsync("app-timezone");
         var utcOffset = OperationLogger.ParseTimezoneOffset(tzSetting);
-        using var logger = OperationLogger.Create("db-date-update", utcOffset, Paths);
+        var logFolder = await Directories.GetLogDirectoryAsync();
+        using var logger = OperationLogger.Create("db-date-update", utcOffset, logFolder, OperationLogger.GetDefaultLogDirectory(Paths));
         string? containerId = null;
 
         try
@@ -352,7 +354,7 @@ else
         finally
         {
             _running = false;
-            _recentLogs = OperationLogger.GetRecentLogs(10, Paths)
+            _recentLogs = OperationLogger.GetRecentLogs(10, logFolder, OperationLogger.GetDefaultLogDirectory(Paths))
                 .Where(l => l.Operation == "db-date-update")
                 .ToList();
             StateHasChanged();

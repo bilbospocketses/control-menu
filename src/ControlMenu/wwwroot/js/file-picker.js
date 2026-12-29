@@ -3,6 +3,10 @@
 // Opens native file picker, reads the file, returns { name, bytes } or null
 window.filePickerOpen = async function (acceptTypes) {
     if (typeof window.showOpenFilePicker !== 'function') return null;
+    // In bytes. The file goes to the app in one message, as base64, which makes 4 bytes out of 3: 24,000,000
+    // become 32,000,000. A message may have 32 MiB (MaximumReceiveMessageSize in WebApplicationExtensions.cs),
+    // so the two numbers belong together.
+    const largestPickedFile = 24_000_000;
     try {
         const [handle] = await window.showOpenFilePicker({
             types: [{
@@ -12,6 +16,9 @@ window.filePickerOpen = async function (acceptTypes) {
             multiple: false
         });
         const file = await handle.getFile();
+        // A plain text: behind the message of an Error, Blazor puts the stack, and the page would show both.
+        if (file.size > largestPickedFile)
+            throw `${file.name} is ${Math.ceil(file.size / 100_000) / 10} MB. The file picker takes files up to 24 MB. For a larger one, enter its path instead.`;
         const buffer = await file.arrayBuffer();
         // Encode as base64 — returning Uint8Array nested in an object does not
         // round-trip cleanly through Blazor JS interop into a record's byte[] field.

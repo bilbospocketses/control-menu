@@ -13,7 +13,7 @@
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source Image</label>
+        <label for="source-path" class="form-label">Source Image</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -28,7 +28,7 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
@@ -37,8 +37,8 @@
 
     @if (_sourceInfo is not null)
     {
-        <div class="form-group">
-            <label class="form-label">Current Image</label>
+        <div class="form-group" role="group" aria-labelledby="current-image-label">
+            <label id="current-image-label" class="form-label">Current Image</label>
             <div class="info-line">
                 Format: <strong>@_sourceInfo.Format</strong>
                 &nbsp;·&nbsp; @_sourceInfo.Width × @_sourceInfo.Height px
@@ -52,8 +52,8 @@
     }
 
     <div class="form-group">
-        <label class="form-label">Target Format</label>
-        <select class="form-control" style="max-width:200px;" @bind="_targetFormat">
+        <label for="target-format" class="form-label">Target Format</label>
+        <select id="target-format" class="form-control" style="max-width:200px;" @bind="_targetFormat">
             @foreach (var fmt in _targetFormats)
             {
                 <option value="@fmt">@fmt</option>
@@ -64,8 +64,8 @@
     @if (IsLossy(_targetFormat))
     {
         <div class="form-group">
-            <label class="form-label">Quality: @_quality</label>
-            <input type="range" min="0" max="100" step="1" class="quality-slider"
+            <label for="quality" class="form-label">Quality: @_quality</label>
+            <input id="quality" type="range" min="0" max="100" step="1" class="quality-slider"
                    value="@_quality"
                    @oninput="OnQualityChanged" />
             <div class="form-hint">Higher quality means a larger file. Applies to JPG, WEBP, and AVIF.</div>
@@ -258,7 +258,7 @@
                 }
                 else
                 {
-                    _error = "Save cancelled.";
+                    _error = "Save canceled.";
                 }
             }
             else if (!string.IsNullOrWhiteSpace(_sourcePath))

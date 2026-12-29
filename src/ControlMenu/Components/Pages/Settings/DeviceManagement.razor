@@ -17,9 +17,9 @@
 <div class="settings-section">
     <h2>Android Discovery</h2>
     <div class="form-group" style="margin-bottom:1.5rem;">
-        <label>Liveness Interval (seconds)</label>
+        <label for="liveness-interval">Liveness Interval (seconds)</label>
         <div style="display:flex; gap:0.5rem; align-items:center;">
-            <input type="number" class="form-control" style="max-width:200px;" min="0" max="3600"
+            <input id="liveness-interval" type="number" class="form-control" style="max-width:200px;" min="0" max="3600"
                    value="@_discoveryInterval" @onchange="OnDiscoveryIntervalChanged" />
             <button class="btn btn-primary" @onclick="ScanNow">Scan Now</button>
             <button class="btn btn-primary" @onclick="RestoreDefaultInterval">Restore Default</button>
@@ -30,7 +30,7 @@
 
 <div class="settings-section">
     <h2>Device Management</h2>
-    <p>Register and manage Android devices. <strong>Quick Scan…</strong> reconciles registered devices via <code>adb mdns services</code> + ARP; <strong>Scan Network…</strong> opens a full scanner (CIDR/IP/range subnets, TCP sweep + mDNS via ws-scrcpy-web).</p>
+    <p>Register and manage Android devices. <strong>Quick Scan…</strong> looks for Android devices that announce themselves on your network: it updates the ones in your list and shows new ones. <strong>Scan Network…</strong> searches the range of addresses you give it, using ws-scrcpy-web.</p>
 
     <div class="toolbar">
         <button class="btn btn-primary" @onclick="ShowAddForm">
@@ -133,7 +133,7 @@
 
 @if (_showDeleteConfirm)
 {
-    <div class="dialog-overlay" @onclick="CloseDeleteConfirm">
+    <Modal Label="Delete Device" OnDismiss="CloseDeleteConfirm" CloseOnOutsideClick="true" Busy="_deleting">
         <div class="dialog" @onclick:stopPropagation="true">
             <h3>Delete Device</h3>
             <p>Are you sure you want to delete <strong>@_deleteTarget?.Name</strong>?</p>
@@ -142,12 +142,12 @@
                 <button class="btn btn-danger" @onclick="DeleteDevice">Delete</button>
             </div>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (_showDeleteAllConfirm)
 {
-    <div class="dialog-overlay" @onclick="CloseDeleteAllConfirm">
+    <Modal Label="Delete all devices?" OnDismiss="CloseDeleteAllConfirm" CloseOnOutsideClick="true">
         <div class="dialog" @onclick:stopPropagation="true">
             <h3>Delete all devices?</h3>
             <p>All @_devices.Count registered devices will be removed. This cannot be undone.</p>
@@ -156,7 +156,7 @@
                 <button class="btn btn-danger" @onclick="DeleteAllConfirmedAsync">Delete All</button>
             </div>
         </div>
-    </div>
+    </Modal>
 }
 
 @if (Notice.IsVisible)
@@ -183,6 +183,7 @@
     private bool _formPinUnreadable;
     private bool _showDeleteConfirm;
     private ControlMenu.Data.Entities.Device? _deleteTarget;
+    private bool _deleting;
     private bool _showDeleteAllConfirm;
     private bool _scanning;
     private bool _showScanModal;
@@ -192,8 +193,7 @@
     protected override async Task OnInitializedAsync()
     {
         var interval = await Config.GetSettingAsync("discovery-interval");
-        if (int.TryParse(interval, out var parsed))
-            _discoveryInterval = parsed;
+        _discoveryInterval = StoredInterval.Read(interval, DefaultDiscoveryInterval, zeroIsOff: true);
         await LoadDevices();
         Handler.OnStateChanged += HandleHandlerStateChanged;
         DeviceChangeNotifier.Changed += OnDevicesChanged;
@@ -362,11 +362,19 @@
             // is later rediscovered via mDNS and re-added, DiscoveredPanelRow
             // restores this name instead of falling back to the ADB product
             // model (which would read e.g. "Pixel 9" instead of "Jamie's phone").
-            if (!string.IsNullOrEmpty(_deleteTarget.MacAddress))
+            _deleting = true;
+            try
             {
-                await Config.SetSettingAsync($"device-name-{_deleteTarget.MacAddress}", _deleteTarget.Name);
+                if (!string.IsNullOrEmpty(_deleteTarget.MacAddress))
+                {
+                    await Config.SetSettingAsync($"device-name-{_deleteTarget.MacAddress}", _deleteTarget.Name);
+                }
+                await DeviceService.DeleteDeviceAsync(_deleteTarget.Id);
             }
-            await DeviceService.DeleteDeviceAsync(_deleteTarget.Id);
+            finally
+            {
+                _deleting = false;
+            }
             _showDeleteConfirm = false;
             _deleteTarget = null;
             await LoadDevices();
@@ -379,16 +387,26 @@
         _scanning = true;
         StateHasChanged();
 
-        var registeredCount = _devices.Count;
-        var result = await QuickScan.RunMdnsAndMergeAsync(_devices);
+        try
+        {
+            var registeredCount = _devices.Count;
+            DeviceQuickScanResult result;
+            try { result = await QuickScan.RunMdnsAndMergeAsync(_devices); }
+            finally { await LoadDevices(); } // after an error too: some may be saved already
 
-        await LoadDevices();
-        _scanning = false;
-
-        var parts = new List<string> { $"{result.RegisteredFound} of {registeredCount} registered device(s) found" };
-        if (result.PortsUpdated > 0) parts.Add($"{result.PortsUpdated} ADB port(s) updated from mDNS");
-        if (result.NewOnNetwork > 0) parts.Add($"{result.NewOnNetwork} new device(s) on network");
-        await ShowMessage($"Scan complete. {string.Join("; ", parts)}.");
+            var parts = new List<string> { $"{result.RegisteredFound} of {registeredCount} registered device(s) found" };
+            if (result.PortsUpdated > 0) parts.Add($"{result.PortsUpdated} ADB port(s) updated from mDNS");
+            if (result.NewOnNetwork > 0) parts.Add($"{result.NewOnNetwork} new device(s) on network");
+            await ShowMessage($"Scan complete. {string.Join("; ", parts)}.");
+        }
+        catch (Exception ex)
+        {
+            await ShowMessage($"Scan failed: {ex.Message}", isError: true);
+        }
+        finally
+        {
+            _scanning = false;
+        }
     }
 
     // Inline-add from a DiscoveredPanelRow. Delegates the shared registration body

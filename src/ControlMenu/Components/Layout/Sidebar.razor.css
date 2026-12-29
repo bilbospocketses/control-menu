@@ -116,7 +116,13 @@
     margin-bottom: 4px;
 }
 
+/* A button that looks like the line it is. */
 .sidebar-group-header {
+    width: 100%;
+    background: none;
+    border: none;
+    font-family: inherit;
+    text-align: left;
     display: flex;
     align-items: center;
     gap: 10px;
@@ -233,8 +239,6 @@
     z-index: 100;
     animation: sidebar-flyout-fade 200ms ease-out;
 }
-
-.sidebar-flyout:focus { outline: none; }
 
 .sidebar-flyout-header {
     display: flex;

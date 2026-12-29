@@ -10,22 +10,18 @@ namespace ControlMenu.Tests.Services;
 public class NetworkScanServiceTests
 {
     private readonly Mock<IConfigurationService> _mockConfig = new();
+    private readonly ServiceProvider _provider;
     private readonly WsScrcpyService _wsScrcpy;
 
     public NetworkScanServiceTests()
     {
         // Shared mock so we can stub wsscrcpy-mode / wsscrcpy-url for WsScrcpyService.
-        var services = new ServiceCollection();
-        services.AddScoped(_ => _mockConfig.Object);
-        var provider = services.BuildServiceProvider();
-        _wsScrcpy = new WsScrcpyService(
-            provider.GetRequiredService<IServiceScopeFactory>(),
-            new Mock<IHttpClientFactory>().Object,
-            NullLogger<WsScrcpyService>.Instance);
+        _provider = WsScrcpyAccessTests.Provider(_mockConfig.Object);
+        _wsScrcpy = _provider.GetRequiredService<WsScrcpyService>();
     }
 
     private NetworkScanService CreateService() =>
-        new(_wsScrcpy, NullLogger<NetworkScanService>.Instance);
+        new(_wsScrcpy, _provider.GetRequiredService<WsScrcpyAccess>(), NullLogger<NetworkScanService>.Instance);
 
     [Fact]
     public void Initial_Phase_IsIdle()
@@ -162,6 +158,202 @@ public class NetworkScanServiceTests
         _mockConfig.Setup(c => c.GetSettingAsync("wsscrcpy-mode", It.IsAny<string?>())).ReturnsAsync("external");
         _mockConfig.Setup(c => c.GetSettingAsync("wsscrcpy-url", It.IsAny<string?>())).ReturnsAsync(baseUrl);
         await _wsScrcpy.StartAsync(CancellationToken.None);
+    }
+
+    /// <summary>Starts a scan and collects its events up to the first that ends it.</summary>
+    private async Task<(NetworkScanService Service, List<ScanEvent> Events)> ScanAsync(FakeWsScrcpyWeb server, NetworkScanService? service = null)
+    {
+        await ConfigureWsScrcpyForAsync(server.Url);
+        var svc = service ?? CreateService();
+        var events = new List<ScanEvent>();
+        var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var sub = svc.Subscribe(e =>
+        {
+            events.Add(e);
+            if (e is ScanCompleteEvent or ScanErrorEvent) ended.TrySetResult();
+        });
+        events.Clear(); // what an earlier scan left
+
+        await AsyncSignal.ArrivesAsync(svc.StartScanAsync([new ParsedSubnet("10.0.0.0/29", "10.0.0.0/29", 6)]));
+        await AsyncSignal.ArrivesAsync(ended.Task);
+        return (svc, events);
+    }
+
+    private static async Task GoodScanAsync(System.Net.WebSockets.WebSocket socket)
+    {
+        await FakeWsScrcpyWeb.SendAsync(socket, """{"type":"scan.started","totalHosts":6,"totalSubnets":1,"startedAt":0}""");
+        await FakeWsScrcpyWeb.SendAsync(socket, """{"type":"scan.hit","source":"tcp","address":"10.0.0.5:5555","serial":"xyz","name":"adb-xyz","label":""}""");
+        await FakeWsScrcpyWeb.SendAsync(socket, """{"type":"scan.complete","found":1}""");
+        await FakeWsScrcpyWeb.CloseAsync(socket, System.Net.WebSockets.WebSocketCloseStatus.NormalClosure);
+    }
+
+    [Fact]
+    public async Task StartScan_GetsInWithTheToken()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.OnSocket = GoodScanAsync;
+
+        var (svc, events) = await ScanAsync(server);
+
+        Assert.Equal([typeof(ScanStartedEvent), typeof(ScanHitEvent), typeof(ScanCompleteEvent)], events.Select(e => e.GetType()));
+        Assert.Equal(ScanPhase.Complete, svc.Phase);
+    }
+
+    [Fact]
+    public async Task StartScan_Refused_SaysWhy()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.RefusesAll = true;
+
+        var (svc, events) = await ScanAsync(server);
+
+        Assert.Equal(WsScrcpyAccessTests.RefusalOf(server.Url), Assert.IsType<ScanErrorEvent>(Assert.Single(events)).Reason);
+        Assert.Equal(ScanPhase.Idle, svc.Phase);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task AServerThatClosesBeforeTheScanStarts_IsAnError(bool signIn, bool afterAGoodScan)
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        var svc = CreateService();
+        if (afterAGoodScan)
+        {
+            // Its phase stays Complete, so the phase alone does not tell that the next one never started.
+            server.OnSocket = GoodScanAsync;
+            await ScanAsync(server, svc);
+        }
+        server.RequiresSignIn = signIn;
+        server.OnSocket = socket => FakeWsScrcpyWeb.CloseAsync(socket, System.Net.WebSockets.WebSocketCloseStatus.InternalServerError);
+
+        var (_, events) = await ScanAsync(server, svc);
+
+        Assert.Equal(
+            signIn ? WsScrcpyAccessTests.RefusalOf(server.Url) : "ws-scrcpy-web ended the connection before the scan started.",
+            Assert.IsType<ScanErrorEvent>(Assert.Single(events)).Reason);
+        Assert.Equal(ScanPhase.Idle, svc.Phase);
+    }
+
+    [Fact]
+    public async Task AConnectionThatDropsBeforeTheScanStarts_IsAnError()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        // Drops after the start was sent; AConnectionThatIsGoneBeforeTheStartIsSent_IsAnError_AndTheNextScanWorks has the other order.
+        server.OnSocket = async socket =>
+        {
+            while (!(await socket.ReceiveAsync(new byte[1024], CancellationToken.None)).EndOfMessage) { }
+            socket.Abort();
+        };
+
+        var (svc, events) = await ScanAsync(server);
+
+        Assert.Equal("ws-scrcpy-web ended the connection before the scan started.", Assert.IsType<ScanErrorEvent>(Assert.Single(events)).Reason);
+        Assert.Equal(ScanPhase.Idle, svc.Phase);
+    }
+
+    /// <summary>Hands a connection over only when it has already ended, so what comes next never finds it open.</summary>
+    private sealed class AccessThatWaitsForTheEnd(IHttpClientFactory http, WsScrcpyService wsScrcpy) : WsScrcpyAccess(http, wsScrcpy)
+    {
+        private readonly TaskCompletionSource _connected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public bool Waits { get; set; }
+        public Action AfterTheEnd { get; set; } = () => { };
+
+        /// <summary>For the server. Without the wait its end can overtake its own answer to the connecting, and nobody ever got in.</summary>
+        public async Task DropOnceConnectedAsync(System.Net.WebSockets.WebSocket socket)
+        {
+            await _connected.Task;
+            socket.Abort();
+        }
+
+        public System.Net.WebSockets.WebSocketState? HandedOver { get; private set; }
+
+        public override async Task<System.Net.WebSockets.ClientWebSocket> ConnectAsync(string pathAndQuery, CancellationToken ct = default)
+        {
+            var socket = await base.ConnectAsync(pathAndQuery, ct);
+            if (!Waits) return socket;
+            _connected.TrySetResult();
+            try
+            {
+                while ((await socket.ReceiveAsync(new byte[64], CancellationToken.None)).MessageType != System.Net.WebSockets.WebSocketMessageType.Close) { }
+            }
+            catch (System.Net.WebSockets.WebSocketException) { /* it dropped */ }
+            HandedOver = socket.State;
+            AfterTheEnd();
+            return socket;
+        }
+    }
+
+    private (NetworkScanService Service, AccessThatWaitsForTheEnd Access) CreateServiceThatFindsTheConnectionGone()
+    {
+        var access = new AccessThatWaitsForTheEnd(_provider.GetRequiredService<IHttpClientFactory>(), _wsScrcpy);
+        return (new(_wsScrcpy, access, NullLogger<NetworkScanService>.Instance), access);
+    }
+
+    /// <summary>Starts a scan and collects its events until no more can come, with or without one that ends it.</summary>
+    private async Task<List<ScanEvent>> ScanUntilNothingMoreComesAsync(FakeWsScrcpyWeb server, NetworkScanService svc, CancellationToken ct = default)
+    {
+        await ConfigureWsScrcpyForAsync(server.Url);
+        var events = new List<ScanEvent>();
+        using var sub = svc.Subscribe(events.Add);
+        events.Clear(); // what an earlier scan left
+        await AsyncSignal.ArrivesAsync(svc.StartScanAsync([new ParsedSubnet("10.0.0.0/29", "10.0.0.0/29", 6)], ct));
+        await AsyncSignal.ArrivesAsync(svc.TestOnlyReceiving);
+        return events;
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)] // closed with a word of its own instead of dropped
+    public async Task AConnectionThatIsGoneBeforeTheStartIsSent_IsAnError_AndTheNextScanWorks(bool signIn, bool afterAGoodScan)
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        var (svc, access) = CreateServiceThatFindsTheConnectionGone();
+        if (afterAGoodScan)
+        {
+            server.OnSocket = GoodScanAsync;
+            await ScanUntilNothingMoreComesAsync(server, svc);
+            Assert.Equal(ScanPhase.Complete, svc.Phase);
+        }
+        server.RequiresSignIn = signIn;
+        server.OnSocket = access.DropOnceConnectedAsync;
+        access.Waits = true;
+
+        var events = await ScanUntilNothingMoreComesAsync(server, svc);
+
+        Assert.Equal(signIn ? System.Net.WebSockets.WebSocketState.CloseReceived : System.Net.WebSockets.WebSocketState.Aborted, access.HandedOver);
+        Assert.Equal(
+            signIn ? WsScrcpyAccessTests.RefusalOf(server.Url) : "ws-scrcpy-web ended the connection before the scan started.",
+            Assert.IsType<ScanErrorEvent>(Assert.Single(events)).Reason);
+        Assert.Equal(ScanPhase.Idle, svc.Phase);
+
+        access.Waits = false;
+        server.RequiresSignIn = false;
+        server.OnSocket = GoodScanAsync;
+        events = await ScanUntilNothingMoreComesAsync(server, svc);
+        Assert.Equal([typeof(ScanStartedEvent), typeof(ScanHitEvent), typeof(ScanCompleteEvent)], events.Select(e => e.GetType()));
+        Assert.Equal(ScanPhase.Complete, svc.Phase);
+    }
+
+    [Fact]
+    public async Task AConnectionThatIsGoneBeforeTheStartIsSent_IsNoError_WhenTheUserCancelsJustThen()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        var (svc, access) = CreateServiceThatFindsTheConnectionGone();
+        server.OnSocket = access.DropOnceConnectedAsync;
+        using var user = new CancellationTokenSource();
+        access.Waits = true;
+        access.AfterTheEnd = user.Cancel;
+
+        var events = await ScanUntilNothingMoreComesAsync(server, svc, user.Token);
+
+        Assert.Equal(System.Net.WebSockets.WebSocketState.Aborted, access.HandedOver);
+        Assert.Empty(events);
+        Assert.Equal(ScanPhase.Idle, svc.Phase);
     }
 
     [Fact]

@@ -5,11 +5,19 @@
 @inject IOnvifClient OnvifClient
 @inject ICameraService CameraService
 @inject IHikvisionIsapiClient HikvisionClient
+@inject ILogger<DiscoveredCamerasPanel> Logger
 @implements IDisposable
 
+@if (ScanService.Failure is { } failure)
+{
+    <div class="alert alert-danger">The camera scan failed: @failure</div>
+}
 @if (_hits.Count == 0)
 {
-    <p style="color: var(--text-muted); font-size: 1rem;">No new cameras discovered. Run a scan to look for cameras on your network.</p>
+    @if (ScanService.Failure is null)
+    {
+        <p style="color: var(--text-muted); font-size: 1rem;">No new cameras discovered. Run a scan to look for cameras on your network.</p>
+    }
 }
 else
 {
@@ -18,8 +26,8 @@ else
         <div class="bulk-creds-panel">
             <p>All cameras use the same credentials? Enter once and submit to add all discovered ONVIF cameras.</p>
             <div class="bulk-creds-form">
-                <input class="form-control form-control-sm" @bind="_bulkUser" placeholder="username" />
-                <input type="password" class="form-control form-control-sm" @bind="_bulkPass" placeholder="password" />
+                <input class="form-control form-control-sm" @bind="_bulkUser" aria-label="Username for all cameras" placeholder="username" />
+                <input type="password" class="form-control form-control-sm" @bind="_bulkPass" aria-label="Password for all cameras" placeholder="password" />
                 <button class="btn btn-primary btn-sm" @onclick="@AddAllOnvifAsync" disabled="@_bulkBusy">@BulkButtonLabel</button>
             </div>
             @if (_bulkError is not null) { <div class="hit-error" style="margin-top: 0.5rem;">⚠ @_bulkError</div> }
@@ -48,7 +56,7 @@ else
                         <td><span class="source-badge" title="Discovery source">ONVIF</span></td>
                         <td>
                             <input class="form-control form-control-sm" style="width: 100%;" size="1"
-                                   value="@GetName(hit)"
+                                   value="@GetName(hit)" aria-label="@($"Name, {hit.IpAddress}")"
                                    @oninput="@(e => SetName(hit.IpAddress, e.Value?.ToString() ?? ""))"
                                    placeholder="Name" />
                         </td>
@@ -57,13 +65,13 @@ else
                         <td>@(hit.MacAddress ?? "—")</td>
                         <td>
                             <input class="form-control form-control-sm" style="width: 100%;" size="1"
-                                   value="@GetUser(hit.IpAddress)"
+                                   value="@GetUser(hit.IpAddress)" aria-label="@($"Username, {hit.IpAddress}")"
                                    @oninput="@(e => SetUser(hit.IpAddress, e.Value?.ToString() ?? ""))"
                                    placeholder="username" />
                         </td>
                         <td>
                             <input type="password" class="form-control form-control-sm" style="width: 100%;" size="1"
-                                   value="@GetPass(hit.IpAddress)"
+                                   value="@GetPass(hit.IpAddress)" aria-label="@($"Password, {hit.IpAddress}")"
                                    @oninput="@(e => SetPass(hit.IpAddress, e.Value?.ToString() ?? ""))"
                                    placeholder="password" />
                         </td>
@@ -168,9 +176,21 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        var registeredIps = (await CameraService.GetAllAsync())
-            .Select(c => c.IpAddress)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> registeredIps = [];
+        // Not without hits: a scan can have failed because this list cannot be read, and this panel says so.
+        if (ScanService.Hits.Count > 0)
+        {
+            try
+            {
+                registeredIps = (await CameraService.GetAllAsync())
+                    .Select(c => c.IpAddress)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "The list of cameras could not be read, so the found ones can include some that are added already");
+            }
+        }
         _hits.AddRange(ScanService.Hits.Where(h => !registeredIps.Contains(h.IpAddress)));
         _subscription = ScanService.Subscribe(HandleEvent);
     }
@@ -318,7 +338,8 @@ else
             {
                 Name = name,
                 IpAddress = hit.IpAddress,
-                Port = hit.Port,
+                // The scan found it at its web port. This is the port of the picture.
+                Port = Uri.TryCreate(streamUri, UriKind.Absolute, out var stream) ? RtspProbeClient.PortOf(stream) : 554,
                 Manufacturer = manufacturer,
                 Model = model,
                 RtspStreamUrl = streamUri,

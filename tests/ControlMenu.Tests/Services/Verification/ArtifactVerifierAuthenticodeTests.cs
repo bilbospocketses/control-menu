@@ -1,5 +1,8 @@
+using System.Security.Cryptography;
 using ControlMenu.Modules;
 using ControlMenu.Services.Verification;
+using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 
 namespace ControlMenu.Tests.Services.Verification;
 
@@ -60,6 +63,85 @@ public class ArtifactVerifierAuthenticodeTests
             Assert.Equal(VerificationTier.Unverified, r.Tier);
         }
         finally { File.Delete(file); }
+    }
+
+    /// <summary>Gives each file what stands for its name; any other file is signed by Google.</summary>
+    private sealed class InspectorByName(Dictionary<string, AuthenticodeInfo> infos) : IAuthenticodeInspector
+    {
+        public AuthenticodeInfo Inspect(string filePath) =>
+            infos.GetValueOrDefault(Path.GetFileName(filePath), new(true, true, "CN=Google LLC"));
+    }
+
+    private static readonly AuthenticodeInfo NoSignature = new(false, false, null);
+    private static readonly AuthenticodeInfo InUse = new(false, false, null, "The file is in use");
+
+    private static (VerificationResult Result, List<string> Warnings) Verify(params (string Name, AuthenticodeInfo Info)[] files)
+    {
+        var log = new ListLogger<ArtifactVerifier>();
+        var inspector = new InspectorByName(files.ToDictionary(f => f.Name, f => f.Info));
+        var result = new ArtifactVerifier(inspector, new HttpClient(), log)
+            .VerifySignatures(files.Select(f => Path.Combine("new", f.Name)).ToList(), AdbDep());
+        return (result, log.Entries.Where(e => e.Level == LogLevel.Warning).Select(e => e.Text).ToList());
+    }
+
+    [Fact]
+    public void IfNoProgramHasASignature_ThereIsNoProblemToName()
+    {
+        var (result, warnings) = Verify(("adb.exe", NoSignature), ("a.dll", NoSignature));
+
+        Assert.Equal(new VerificationResult(false, VerificationTier.Unverified, null, "no program is signed"), result);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void IfASignatureCouldNotBeRead_TheVerdictIsTheSame_AndTheCauseIsNamedAndLogged()
+    {
+        var (result, warnings) = Verify(("adb.exe", NoSignature), ("a.dll", InUse));
+
+        Assert.Equal(new VerificationResult(false, VerificationTier.Unverified, null, "no program is signed",
+            SignatureProblem: "The file is in use"), result);
+        Assert.Equal(["The signature of a.dll of adb could not be read: The file is in use"], warnings);
+    }
+
+    [Fact]
+    public void IfSeveralCouldNotBeRead_TheFirstCauseIsNamed_AndEachIsLogged()
+    {
+        var (result, warnings) = Verify(("adb.exe", InUse), ("a.dll", new(false, false, null, "The file is gone")));
+
+        Assert.Equal("The file is in use", result.SignatureProblem);
+        Assert.Equal(["The signature of adb.exe of adb could not be read: The file is in use",
+            "The signature of a.dll of adb could not be read: The file is gone"], warnings);
+    }
+
+    [Fact]
+    public void IfOnlySomeCouldNotBeRead_TheSetIsRefusedAsBefore_AndTheCauseIsLogged()
+    {
+        var (result, warnings) = Verify(("adb.exe", new(true, true, "CN=Google LLC")), ("a.dll", InUse));
+
+        Assert.Equal(new VerificationResult(false, VerificationTier.Authenticode, "Authenticode",
+            "no valid signature of CN=Google LLC: a.dll (signed=False, trusted=False, subject=)"), result);
+        Assert.Equal(["The signature of a.dll of adb could not be read: The file is in use"], warnings);
+    }
+
+    // What Windows said on 2026-12-29 (.NET 10.0.14). The messages are given here, because each system has its own.
+    [Theory]
+    [InlineData(0x80092009, "Cannot find the requested object.", null)] // no signature, or a broken one
+    [InlineData(0x80070020, "The process cannot access the file because it is being used by another process.",
+        "The process cannot access the file because it is being used by another process")]
+    [InlineData(0x80070002, "The system cannot find the file specified.", "The system cannot find the file specified")]
+    public void OnlyTheNumberForNoSignature_IsNoReadProblem(uint number, string message, string? problem)
+    {
+        var ex = new CryptographicException(message) { HResult = unchecked((int)number) };
+
+        Assert.Equal(problem, WindowsAuthenticodeInspector.ReadProblemOf(ex));
+    }
+
+    [Fact]
+    public void AnExceptionOfAnotherKind_IsAReadProblem_WhateverItsNumber()
+    {
+        var ex = new IOException("The disk is gone.", unchecked((int)0x80092009));
+
+        Assert.Equal("The disk is gone", WindowsAuthenticodeInspector.ReadProblemOf(ex));
     }
 
     // IsTrustedResult — offline-tolerant revocation policy (no cert/network needed).

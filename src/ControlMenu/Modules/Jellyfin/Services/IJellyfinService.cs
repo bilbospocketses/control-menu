@@ -5,7 +5,7 @@ public interface IJellyfinService
     Task<string?> GetContainerIdAsync(CancellationToken ct = default);
     Task<bool> StopContainerAsync(string containerId, CancellationToken ct = default);
     Task<bool> StartContainerAsync(string containerId, CancellationToken ct = default);
-    Task<bool> WaitForContainerReadyAsync(string containerId, int timeoutSeconds = 60, CancellationToken ct = default);
+    Task<bool> WaitForContainerReadyAsync(string containerId, int timeoutSeconds = 120, CancellationToken ct = default);
     /// <summary>
     /// What would stop the DB Date Update from finishing, checked before the container is
     /// stopped. Empty when the run can go ahead.
@@ -18,6 +18,9 @@ public interface IJellyfinService
     Task<IReadOnlyList<JellyfinPerson>> GetPersonsMissingImagesAsync(CancellationToken ct = default);
     Task TriggerPersonImageDownloadAsync(string personId, CancellationToken ct = default);
     Task<JellyfinApiConfig> GetApiConfigAsync();
+
+    /// <summary>Asks Jellyfin to look for an image of this person. Throws <see cref="HttpRequestException"/>
+    /// with its <c>StatusCode</c> for every answer that is no success.</summary>
     Task TriggerPersonImageDownloadAsync(string personId, JellyfinApiConfig apiConfig, CancellationToken ct = default);
 
     /// <summary>

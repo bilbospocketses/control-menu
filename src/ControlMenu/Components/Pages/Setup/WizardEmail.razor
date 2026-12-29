@@ -7,28 +7,32 @@
        Skip if you don't need notifications.</p>
 
     <div class="form-group">
-        <label>SMTP Server</label>
-        <input class="form-control" style="max-width: 300px;"
+        <label for="smtp-server">SMTP Server</label>
+        <input id="smtp-server" class="form-control" style="max-width: 300px;"
                placeholder="smtp.gmail.com"
                @bind="_smtpServer" />
     </div>
 
     <div class="form-group">
-        <label>SMTP Port</label>
-        <input type="number" class="form-control" style="max-width: 120px;"
+        <label for="smtp-port">SMTP Port</label>
+        <input id="smtp-port" type="number" class="form-control" style="max-width: 120px;"
                @bind="_smtpPort" />
+        @if (!MailPort.Exists(_smtpPort))
+        {
+            <div class="form-hint" style="color: var(--danger-color);">@MailPort.Refused</div>
+        }
     </div>
 
     <div class="form-group">
-        <label>Username</label>
-        <input class="form-control" style="max-width: 300px;"
+        <label for="smtp-username">Username</label>
+        <input id="smtp-username" class="form-control" style="max-width: 300px;"
                placeholder="you@gmail.com"
                @bind="_smtpUsername" />
     </div>
 
     <div class="form-group">
-        <label>Password / App Password</label>
-        <input type="password" class="form-control" style="max-width: 300px;"
+        <label for="smtp-password">Password / App Password</label>
+        <input id="smtp-password" type="password" class="form-control" style="max-width: 300px;"
                placeholder="Enter SMTP password..."
                @bind="_smtpPassword" />
         @if (_smtpPasswordUnreadable)
@@ -39,16 +43,16 @@
     </div>
 
     <div class="form-group">
-        <label>From Email</label>
-        <input type="email" class="form-control" style="max-width: 300px;"
+        <label for="from-email">From Email</label>
+        <input id="from-email" type="email" class="form-control" style="max-width: 300px;"
                placeholder="noreply@yourdomain.com"
                @bind="_fromEmail" />
         <div class="form-hint">Sender address. Must be authorized by your SMTP provider.</div>
     </div>
 
     <div class="form-group">
-        <label>Notification Email</label>
-        <input type="email" class="form-control" style="max-width: 300px;"
+        <label for="notification-email">Notification Email</label>
+        <input id="notification-email" type="email" class="form-control" style="max-width: 300px;"
                placeholder="notifications@example.com"
                @bind="_notificationEmail" />
         <div class="form-hint">Where to send alerts and job completion notifications.</div>
@@ -108,6 +112,7 @@
     {
         // Save first so EmailService reads current values
         await SaveAsync();
+        if (!MailPort.Exists(_smtpPort)) return; // the page says so at the field
         _sendingTest = true;
         _message = null;
         StateHasChanged();
@@ -122,7 +127,8 @@
     {
         if (!string.IsNullOrWhiteSpace(_smtpServer))
             await Config.SetSettingAsync("smtp-server", _smtpServer.Trim());
-        await Config.SetSettingAsync("smtp-port", _smtpPort.ToString());
+        if (MailPort.Exists(_smtpPort))
+            await Config.SetSettingAsync("smtp-port", _smtpPort.ToString());
         if (!string.IsNullOrWhiteSpace(_smtpUsername))
             await Config.SetSettingAsync("smtp-username", _smtpUsername.Trim());
         if (!string.IsNullOrWhiteSpace(_smtpPassword) && _smtpPassword != _savedSmtpPassword)

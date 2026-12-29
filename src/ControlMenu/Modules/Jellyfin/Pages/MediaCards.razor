@@ -233,6 +233,7 @@ else
     [Inject] private IServiceScopeFactory ScopeFactory { get; set; } = default!;
     [Inject] private ILogger<MediaCards> Logger { get; set; } = default!;
     [Inject] private ControlMenu.Common.Paths.IDataPathResolver Paths { get; set; } = default!;
+    [Inject] private IJellyfinDirectoryResolver Directories { get; set; } = default!;
     [Inject] private IHostApplicationLifetime Lifetime { get; set; } = default!;
 
     private List<MediaCardTarget>? _targets;
@@ -389,7 +390,7 @@ else
             .Take(10)
             .ToList();
 
-        _recentLogs = OperationLogger.GetRecentLogs(10, Paths)
+        _recentLogs = OperationLogger.GetRecentLogs(10, await Directories.GetLogDirectoryAsync(), OperationLogger.GetDefaultLogDirectory(Paths))
             .Where(l => l.Operation == JobType)
             .ToList();
 
@@ -419,7 +420,8 @@ else
                 var scopePaths = scope.ServiceProvider.GetRequiredService<ControlMenu.Common.Paths.IDataPathResolver>();
                 var tzSetting = await config.GetSettingAsync("app-timezone");
                 var utcOffset = OperationLogger.ParseTimezoneOffset(tzSetting);
-                using var opLog = OperationLogger.Create(JobType, utcOffset, scopePaths);
+                var logFolder = await scope.ServiceProvider.GetRequiredService<IJellyfinDirectoryResolver>().GetLogDirectoryAsync();
+                using var opLog = OperationLogger.Create(JobType, utcOffset, logFolder, OperationLogger.GetDefaultLogDirectory(scopePaths));
                 var jellyfinService = scope.ServiceProvider.GetRequiredService<IJellyfinService>();
                 var jobService = scope.ServiceProvider.GetRequiredService<IBackgroundJobService>();
                 var emailService = scope.ServiceProvider.GetRequiredService<IEmailService>();

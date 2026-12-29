@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-29
+
+### Added
+
+- **The license notices of the parts by others come with the app.** `LICENSE` and the new `THIRD-PARTY-NOTICES.md` lie in the app's folder. The second one lists these parts with their licenses, copyright lines and sources. For some tools the license text lies in the tool's own folder.
+
+### Changed
+
+- **The logs of the launcher and of the Jellyfin jobs have a limit.** `launcher.log` begins anew when it is over 10 MB, and one older file, `launcher.log.1`, is kept. Of the Jellyfin logs the newest 50 of each job are kept.
+- **In the dark theme the writing on colored buttons and badges is dark,** so that it can be read.
+- **Some texts are easier to understand:** the hints on Tracing and Magic Wand, on the two scans for Android devices, on the address of ws-scrcpy-web, and the message for an SVG without a size.
+
+### Fixed
+
+- **Scan Network, the suggested network and the device details work with ws-scrcpy-web 0.5.13 again.** This was the known problem of 1.3.2. If ws-scrcpy-web does not let Control Menu in, for example because sign-in is switched on there, the page now says so.
+- **"Stream Settings" of a phone or TV opens its window again.** Until now the button ended the page.
+- **The picture area of a TV or phone no longer shows "not found" for a moment** while the page is opened.
+- **The buttons for TVs and phones say "done" only if the device did it:** power, restart, screensaver, screen timeout, launcher, Shizuku, Projectivy and unlock. If a device gives no answer to a restart, the page asks you to look at it.
+- **A device added by hand connects when its page is opened.** Until now you had to click Connect once.
+- **A found device whose MAC address comes late can be added.** Until now the field stayed empty.
+- **Quick Scan for Android devices says when it failed,** in Settings and in the setup wizard. Until now the button stayed at "Scanning...".
+- **Quick Scan lists a new device at an address that another one had before.** Until now it was taken for the old one.
+- **Quick Scan keeps the saved port of a device that offers two,** and its counts are right.
+- **A camera scan that fails says so,** in Settings and in the setup wizard. If several cameras have one address, as with a recorder, a scan now marks each of them as seen.
+- **A camera that needs no login shows its picture.** One with a user name and an empty password does, too. To remove a login, clear the user name in "Edit camera".
+- **A camera's new port is used for its picture.** Until now the picture was still asked from the old one. A camera that a scan found is added with the port of its picture.
+- **The sidebar shows a camera's new name at once.** Until now it could keep the old one until the next click.
+- **"Add RTSP camera manually" keeps what you typed while a scan goes on,** and takes a stream path without the slash at its start.
+- **Picking an image over 24 MB now says that it is too large,** and what to do instead.
+- **A tool update that cannot reach the maker's server says so,** in Settings → Dependencies. Until now the page stood still until it was loaded again. "Update all" goes on with the next tool and names each one that failed, with the cause.
+- **Leaving Settings → Dependencies while a tool downloads no longer causes an error** when the download ends.
+- **"Check all" in Settings → Dependencies names the tools whose check failed.** A tool path that you empty goes back to the default one. Until now the page said "saved", and the old path stayed.
+- **Before a tool is installed that could not be verified, the question says why there is no checksum:** the maker's list has none, it could not be read, or this system cannot check its kind.
+- **If the signature of such a download could not be read, the question now says so,** with the cause. Until now it said that there was none.
+- **The menu at the side can be used with the keyboard alone,** collapsed as well. After Esc the focus is where it was.
+- **The windows that open over a page can be used with the keyboard alone.** Tab stays inside, Esc closes the window, and the focus goes back to the button it came from. Esc does nothing while a window saves, deletes or checks something, nor in the question about a tool that could not be verified.
+- **Magic Wand can be used without a mouse.** The spot can also be entered as X and Y, beside the image.
+- **The field that has the focus shows a clear ring,** in both themes.
+- **Fields, links, buttons and embedded pages have names for screen readers.** Until now many had none.
+- **The dialogs in Settings and those of the network scan can be scrolled** in a small window or at a large zoom, so that their buttons can be reached.
+- **A mail port that cannot exist is not saved any more,** in Settings → General and in the setup wizard: it must be a number from 1 to 65535.
+- **The setup wizard says where to confirm a tool that could not be verified:** in Settings → Dependencies, after the setup.
+- **The finished steps of the setup wizard, the number of updates and the marks in the camera and device scan can be read** in both themes.
+- **Jellyfin jobs write their log into the folder you chose in Settings → Jellyfin.** Until now it always went into the default folder. Logs that are there already are still shown. If the chosen folder cannot be used, the log goes into the default one and says so.
+- **The mails of Cast & Crew go to their own address,** if one is entered in Settings → Jellyfin. Until now that address was ignored and the general one was used.
+- **The times in the Jellyfin logs follow the time zone you chose also east of UTC.** Until now every zone with a plus was taken as UTC.
+- **Signing in to a camera works on a Windows with another time format or calendar,** for example Finnish or Thai.
+- **After the date update Control Menu waits up to two minutes for Jellyfin,** not one.
+- **A new backup or log folder that is the old one under another name is refused** (Settings → Jellyfin), for example by a link or a mapped drive. Until now the page said that the files were copied, and whoever then deleted "the old copies" lost the only ones. A folder that cannot be written to is refused before anything moves.
+- **If a backup or a log cannot be moved to a new folder, Settings → Jellyfin says why,** for each file.
+- **Cast & Crew counts an image request that Jellyfin refused as failed.** Until now it counted as succeeded, whatever Jellyfin answered. If Jellyfin refuses the API key, the job ends at once and says so.
+- **Cast & Crew shows how the last job ended,** above the Start button: that it got through, how many images could not be requested, or why it failed. Until now the page went back to Start without a word. The job's log names each cause once, with its count.
+- **The API key is sent the way Jellyfin 12 expects.**
+- **If Jellyfin's address in the settings leads on to another one, the jobs name that address and stop,** before anything is deleted. Until now a Media Cards job could delete a card and then neither renew it nor put it back.
+
 ## [1.3.2] - 2026-12-28
 
 ### Security
@@ -571,7 +626,8 @@ First official release.
 - **`fix(theme)` TopBar theme toggle** stays in sync when theme changes via the iframe bridge.
 - **`fix(theme)` Blazor subscriber pattern** — switched from returning a JS unsubscribe closure (broke the Blazor circuit) to a numeric-token handle pattern.
 
-[Unreleased]: https://github.com/bilbospocketses/control-menu/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/bilbospocketses/control-menu/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/bilbospocketses/control-menu/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/bilbospocketses/control-menu/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/bilbospocketses/control-menu/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/bilbospocketses/control-menu/compare/v1.2.0...v1.3.0

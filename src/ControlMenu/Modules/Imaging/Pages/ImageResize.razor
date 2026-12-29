@@ -13,7 +13,7 @@
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source Image</label>
+        <label for="source-path" class="form-label">Source Image</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -28,7 +28,7 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
@@ -37,8 +37,8 @@
 
     @if (_sourceInfo is not null)
     {
-        <div class="form-group">
-            <label class="form-label">Original Dimensions</label>
+        <div class="form-group" role="group" aria-labelledby="original-dimensions-label">
+            <label id="original-dimensions-label" class="form-label">Original Dimensions</label>
             <div class="info-line">
                 <strong>@_sourceInfo.Width × @_sourceInfo.Height px</strong>
                 &nbsp;·&nbsp; @_sourceInfo.Format
@@ -47,8 +47,8 @@
         </div>
     }
 
-    <div class="form-group">
-        <label class="form-label">Resize Mode</label>
+    <div class="form-group" role="group" aria-labelledby="resize-mode-label">
+        <label id="resize-mode-label" class="form-label">Resize Mode</label>
         <div class="mode-options">
             <label class="mode-radio">
                 <input type="radio" name="resizeMode" value="@ResizeMode.PixelDimensions"
@@ -76,12 +76,12 @@
         <div class="form-group">
             <div class="dimension-inputs">
                 <div>
-                    <label class="form-label">Width (px)</label>
-                    <input type="number" min="1" class="form-control" style="max-width:140px;" @bind="_width" />
+                    <label for="resize-width" class="form-label">Width (px)</label>
+                    <input id="resize-width" type="number" min="1" class="form-control" style="max-width:140px;" @bind="_width" />
                 </div>
                 <div>
-                    <label class="form-label">Height (px)</label>
-                    <input type="number" min="1" class="form-control" style="max-width:140px;" @bind="_height" />
+                    <label for="resize-height" class="form-label">Height (px)</label>
+                    <input id="resize-height" type="number" min="1" class="form-control" style="max-width:140px;" @bind="_height" />
                 </div>
             </div>
             <label class="mode-radio" style="margin-top:0.5rem;">
@@ -94,15 +94,15 @@
     else if (_mode == ResizeMode.Percentage)
     {
         <div class="form-group">
-            <label class="form-label">Percentage (%)</label>
-            <input type="number" min="1" max="1000" step="1" class="form-control" style="max-width:140px;" @bind="_percentage" />
+            <label for="resize-percentage" class="form-label">Percentage (%)</label>
+            <input id="resize-percentage" type="number" min="1" max="1000" step="1" class="form-control" style="max-width:140px;" @bind="_percentage" />
         </div>
     }
     else
     {
         <div class="form-group">
-            <label class="form-label">Max dimension (px)</label>
-            <input type="number" min="1" class="form-control" style="max-width:140px;" @bind="_maxDimension" />
+            <label for="resize-max" class="form-label">Max dimension (px)</label>
+            <input id="resize-max" type="number" min="1" class="form-control" style="max-width:140px;" @bind="_maxDimension" />
             <div class="form-hint">The longer side is scaled down to this size; aspect ratio is preserved.</div>
         </div>
     }
@@ -321,7 +321,7 @@
                 }
                 else
                 {
-                    _error = "Save cancelled.";
+                    _error = "Save canceled.";
                 }
             }
             else if (!string.IsNullOrWhiteSpace(_sourcePath))

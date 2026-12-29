@@ -8,6 +8,11 @@ namespace ControlMenu.Tests.Components.Pages.Settings;
 
 public class DeviceFormTests : BunitContext
 {
+    public DeviceFormTests()
+    {
+        JSInterop.SetupVoid("controlMenu.openModal", _ => true).SetVoidResult(); // a window opens
+    }
+
     [Fact]
     public void Save_DisablesButtonWhileInFlight_PreventingDoubleSubmit()
     {

@@ -17,12 +17,17 @@ public class DependencyCheckHostedServiceTests
 
         var manager = new Mock<IDependencyManagerService>();
         manager.Setup(m => m.CheckAllAsync())
-            .Callback(() =>
+            .Returns(() =>
             {
                 checkCalled.TrySetResult();
-                if (Interlocked.Increment(ref checks) >= 2) checkCalledTwice.TrySetResult();
-            })
-            .ReturnsAsync(Array.Empty<DependencyCheckResult>());
+                var count = Interlocked.Increment(ref checks);
+                if (count >= 2) checkCalledTwice.TrySetResult();
+                // No test needs a third check, so it never ends. A loop without a pause would otherwise run on
+                // for good, and the mock keeps a record of each call: that once took 42 GB of memory.
+                return count >= 3
+                    ? new TaskCompletionSource<IReadOnlyList<DependencyCheckResult>>().Task
+                    : Task.FromResult<IReadOnlyList<DependencyCheckResult>>([]);
+            });
 
         var config = new Mock<IConfigurationService>();
         config.Setup(c => c.GetSettingAsync("dep-check-interval", null))
@@ -89,6 +94,31 @@ public class DependencyCheckHostedServiceTests
         time.Advance(TimeSpan.FromMinutes(30));
         await AsyncSignal.ArrivesAsync(checkedTwice);
 
+        await service.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>Checked again without a pause, or every five minutes, it would ask GitHub until that refuses.</summary>
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("-5")]
+    [InlineData("often")]
+    public async Task AnIntervalThatIsNone_CountsAsADay(string interval)
+    {
+        var time = new TimerCountingTimeProvider();
+        var (service, manager, checkedOnce, checkedTwice) = Build(time, interval);
+        await service.StartAsync(CancellationToken.None);
+        await time.TimersArmedAsync(1);
+        time.Advance(TimeSpan.FromSeconds(10));
+        await AsyncSignal.ArrivesAsync(checkedOnce);
+        await time.TimersArmedAsync(2);
+
+        time.Advance(TimeSpan.FromHours(24) - TimeSpan.FromSeconds(1));
+        await AsyncSignal.NeverArrivesAsync(checkedTwice, "the check must not repeat before a day is over");
+        manager.Verify(m => m.CheckAllAsync(), Times.Once);
+
+        time.Advance(TimeSpan.FromSeconds(1));
+        await AsyncSignal.ArrivesAsync(checkedTwice);
         await service.StopAsync(CancellationToken.None);
     }
 }

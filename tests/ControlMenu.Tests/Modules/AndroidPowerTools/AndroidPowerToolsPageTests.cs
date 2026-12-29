@@ -89,18 +89,38 @@ public class AndroidPowerToolsPageTests : BunitContext
         cut.WaitForAssertionOrHung(() => Assert.Equal(1, handler.StatusPolls));
     }
 
+    [Fact]
+    public async Task ARequestThatIsNotTaken_NamesTheEntryForAnAddressWithAName()
+    {
+        var handler = new CountingJsonHandler();
+        Services.AddSingleton<TimeProvider>(new FakeTimeProvider(DateTimeOffset.UtcNow));
+        Services.AddSingleton(await WsScrcpyWithPendingRequestAsync(handler));
+        Services.AddSingleton<ILogger<AndroidPowerToolsPage>>(NullLogger<AndroidPowerToolsPage>.Instance);
+        var cut = Render<AndroidPowerToolsPage>();
+        AngleSharp.Dom.IElement Button(string text) => cut.FindAll("button").Single(b => b.TextContent.Contains(text));
+
+        Button("Stop waiting").Click(); // back to where a request can be made
+        cut.WaitForStateOrHung(() => cut.FindAll("button").Any(b => b.TextContent.Contains("Request permission")));
+        handler.Code = HttpStatusCode.NotFound;
+        Button("Request permission").Click();
+        cut.WaitForStateOrHung(() => cut.Markup.Contains("wouldn't accept the request"));
+
+        Assert.Contains(PageText.NameNeedsAnEntry, PageText.Of(cut));
+    }
+
     /// <summary>Answers every request with JSON both the embed request and the status poll parse,
     /// and counts the status polls so a test can see whether the poll timer fired.</summary>
     private sealed class CountingJsonHandler : HttpMessageHandler
     {
         public int StatusPolls;
+        public HttpStatusCode Code { get; set; } = HttpStatusCode.OK;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath.StartsWith("/embed-request/", StringComparison.Ordinal))
                 Interlocked.Increment(ref StatusPolls);
 
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            return Task.FromResult(new HttpResponseMessage(Code)
             {
                 Content = new StringContent("{\"id\":\"req-1\",\"status\":\"pending\"}", System.Text.Encoding.UTF8, "application/json")
             });

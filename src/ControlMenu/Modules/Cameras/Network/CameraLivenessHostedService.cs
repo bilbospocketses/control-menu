@@ -73,9 +73,8 @@ public class CameraLivenessHostedService : BackgroundService
         {
             using var scope = _scopeFactory.CreateScope();
             var config = scope.ServiceProvider.GetRequiredService<IConfigurationService>();
-            var intervalStr = await config.GetSettingAsync(IntervalKey, Module);
-            var interval = int.TryParse(intervalStr, out var i) ? i : DefaultIntervalSeconds;
-            if (interval <= 0) return;
+            var interval = StoredInterval.Read(await config.GetSettingAsync(IntervalKey, Module), DefaultIntervalSeconds, zeroIsOff: true);
+            if (interval == 0) return;
 
             var lastTick = new DateTime(Volatile.Read(ref _lastTickTicks), DateTimeKind.Utc);
             if (_timeProvider.GetUtcNow().UtcDateTime - lastTick < TimeSpan.FromSeconds(interval)) return;

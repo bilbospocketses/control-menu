@@ -314,7 +314,7 @@ public sealed class MediaCardRefreshWorker
         {
             return await _jellyfin.GetMediaCardTargetsAsync(apiConfig, ct) ?? [];
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not JellyfinRedirectException) // that one ends the job before anything is deleted
         {
             // The job runs off the ids the page selected; this list supplies names and the
             // can-regenerate guard, both of which degrade gracefully when it is unavailable.

@@ -12,8 +12,8 @@
     </p>
 
     <div class="form-group" style="width:100%;margin-bottom:1.5rem;">
-        <label style="color:var(--text-primary);font-weight:600;">Timezone</label>
-        <select class="form-control" style="max-width:300px;" value="@_timezone" @onchange="SaveTimezone">
+        <label for="timezone" style="color:var(--text-primary);font-weight:600;">Timezone</label>
+        <select id="timezone" class="form-control" style="max-width:300px;" value="@_timezone" @onchange="SaveTimezone">
             <option value="UTC">UTC (±00:00)</option>
             <option value="-12:00">UTC−12:00</option>
             <option value="-11:00">UTC−11:00</option>
