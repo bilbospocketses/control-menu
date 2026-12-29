@@ -26,15 +26,15 @@ Control Menu's own code is under the GNU General Public License, version 3, see 
 | Microsoft.EntityFrameworkCore | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | Microsoft.Extensions.DependencyModel | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | MimeKit.Core | 5.2.1 | [MIT, text 1](#mit-text-1) | Copyright (C) 2012-2026 .NET Foundation and Contributors | <https://github.com/jstedfast/MimeKit> |
-| Serilog.AspNetCore | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-aspnetcore> |
-| Serilog.Extensions.Hosting | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-hosting> |
-| Serilog.Extensions.Logging | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-logging> |
+| Serilog.AspNetCore | 10.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-aspnetcore> |
+| Serilog.Extensions.Hosting | 10.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-hosting> |
+| Serilog.Extensions.Logging | 10.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-logging> |
 | Serilog.Formatting.Compact | 3.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-formatting-compact> |
-| Serilog.Settings.Configuration | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-settings-configuration> |
-| Serilog.Sinks.Console | 6.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-sinks-console> |
+| Serilog.Settings.Configuration | 10.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-settings-configuration> |
+| Serilog.Sinks.Console | 6.1.1 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-sinks-console> |
 | Serilog.Sinks.Debug | 3.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-sinks-debug> |
-| Serilog.Sinks.File | 6.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-sinks-file> |
-| Serilog | 4.2.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog> |
+| Serilog.Sinks.File | 8.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog> |
+| Serilog | 4.4.2 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog> |
 | SharpCompress | 0.50.12 | [MIT, text 1](#mit-text-1) | Copyright (c) 2014 Adam Hathcock | <https://github.com/adamhathcock/sharpcompress> |
 | ShimSkiaSharp | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
 | SkiaSharp.NativeAssets.Win32 | 4.159.0 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/mono/SkiaSharp> |
