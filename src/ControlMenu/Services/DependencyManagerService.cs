@@ -436,7 +436,9 @@ public class DependencyManagerService : IDependencyManagerService
                     UpdateOutcome.NeedsUnverifiedConfirmation,
                     ConfirmTool: entity.Name, ConfirmVersion: targetVersion, ConfirmHost: finalUri.Host,
                     ConfirmMissingSigner: moduleDep.ExpectedSigner,
-                    ConfirmChecksumPublished: moduleDep.Checksum is not null);
+                    ConfirmChecksumPublished: moduleDep.Checksum is not null,
+                    ConfirmChecksumProblem: check.ChecksumProblem,
+                    ConfirmSignatureProblem: check.SignatureProblem);
             }
         }
         catch (Exception ex)

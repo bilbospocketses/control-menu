@@ -36,11 +36,11 @@ public class DependencyPathResolver : IDependencyPathResolver
 
         var exeName = InstallPathResolver.WithExecutableSuffix(dep.ExecutableName);
 
+        if (Refusal(name, installDir) is { } refusal) throw refusal;
+
         var exePath = Path.Combine(installDir, exeName);
         if (!File.Exists(exePath))
             throw new DependencyNotInstalledException(moduleId, name, exePath);
-
-        if (Refusal(name, installDir) is { } refusal) throw refusal;
 
         // Set right at the start; if that failed, the tool does not run.
         if (OwnToolFiles.IsAppFolder(dep, installDir) && !OwnToolFiles.AreInPlace(dep, installDir))

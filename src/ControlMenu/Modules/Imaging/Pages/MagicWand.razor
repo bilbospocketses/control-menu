@@ -9,11 +9,11 @@
 <PageTitle>Magic Wand</PageTitle>
 
 <h1><i class="bi bi-magic"></i> Magic Wand</h1>
-<p class="page-subtitle">Click a background pixel to seed the removal, tune the tolerance to preview the result live, then Apply to render it authoritatively and Save. Supported formats: PNG, JPG, JPEG, BMP, GIF, WEBP, TIFF.</p>
+<p class="page-subtitle">Click a spot of the background to remove it, tune the tolerance to preview the result live, then Apply to render it authoritatively and Save. Supported formats: PNG, JPG, JPEG, BMP, GIF, WEBP, TIFF.</p>
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source Image</label>
+        <label for="source-path" class="form-label">Source Image</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -28,7 +28,7 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
@@ -37,48 +37,62 @@
 
     @if (_sourceInfo is not null && _source.Url is not null)
     {
-        <div class="form-group">
-            <label class="form-label">Image — click a background pixel to seed</label>
+        <div class="form-group" role="group" aria-labelledby="wand-image-label">
+            <label id="wand-image-label" class="form-label">Image — click a spot of the background</label>
             <div class="info-line" style="margin-bottom:0.5rem;">
                 @_sourceInfo.Width × @_sourceInfo.Height px
-                @if (_seedX is not null)
+                @if (HasSpot)
                 {
-                    <span>&nbsp;·&nbsp; seed at <strong>(@_seedX, @_seedY)</strong></span>
+                    <span>&nbsp;·&nbsp; the spot you clicked <strong>(@_seedX, @_seedY)</strong></span>
                 }
                 else
                 {
-                    <span>&nbsp;·&nbsp; no seed set</span>
+                    <span>&nbsp;·&nbsp; no spot clicked yet</span>
                 }
             </div>
 
             @* The preview swaps in for the source once a seed is set; the checkerboard makes
                transparency visible. The marker dot sits over the click point in display coords. *@
-            <div class="wand-stage checker" style="position:relative; max-width:@(DisplayMaxWidth)px;">
-                <img src="@(_preview.Url ?? _source.Url)" id="@ImgElementId"
-                     class="wand-image"
-                     style="display:block; width:100%; height:auto; cursor:crosshair;"
-                     @onclick="OnImageClick" />
-                @if (_seedX is not null)
-                {
-                    <div class="seed-marker"
-                         style="left:@(_markerLeftPct.ToString(System.Globalization.CultureInfo.InvariantCulture))%; top:@(_markerTopPct.ToString(System.Globalization.CultureInfo.InvariantCulture))%;"></div>
-                }
+            <div class="wand-row">
+                <div class="wand-stage checker" style="position:relative; max-width:@(DisplayMaxWidth)px;">
+                    <img src="@(_preview.Url ?? _source.Url)" id="@ImgElementId"
+                         class="wand-image" alt="@(_preview.Url is null ? "The image you selected" : "The image without the background")"
+                         style="display:block; width:100%; height:auto; cursor:crosshair;"
+                         @onclick="OnImageClick" />
+                    @if (HasSpot)
+                    {
+                        <div class="seed-marker"
+                             style="left:@(_markerLeftPct.ToString(System.Globalization.CultureInfo.InvariantCulture))%; top:@(_markerTopPct.ToString(System.Globalization.CultureInfo.InvariantCulture))%;"></div>
+                    }
+                </div>
+                <div class="wand-spot">
+                    <div>
+                        <label class="form-label" for="wand-x">X (pixels)</label>
+                        <input type="number" id="wand-x" class="form-control" min="0" max="@(_sourceInfo.Width - 1)"
+                               @bind:get="_seedX" @bind:set="@(x => TakeSpotAsync(x, _seedY))" />
+                    </div>
+                    <div>
+                        <label class="form-label" for="wand-y">Y (pixels)</label>
+                        <input type="number" id="wand-y" class="form-control" min="0" max="@(_sourceInfo.Height - 1)"
+                               @bind:get="_seedY" @bind:set="@(y => TakeSpotAsync(_seedX, y))" />
+                    </div>
+                </div>
             </div>
         </div>
 
         <div class="form-group">
-            <label class="form-label">Tolerance: @_tolerance%</label>
-            <input type="range" min="0" max="100" step="1" class="tolerance-slider"
+            <label for="tolerance" class="form-label">Tolerance: @_tolerance%</label>
+            <input id="tolerance" type="range" min="0" max="100" step="1" class="tolerance-slider"
                    value="@_tolerance" @oninput="OnToleranceChanged" />
-            <div class="form-hint">How close a pixel's colour must be to the seed to be removed. Higher = more aggressive.</div>
+            <div class="form-hint">How close a color must be to the spot you clicked to be removed. A higher number removes more.</div>
         </div>
 
         <div class="form-group">
             <label class="size-checkbox">
                 <input type="checkbox" checked="@_contiguous" @onchange="OnContiguousChanged" />
-                Contiguous (only the region connected to the seed)
+                Contiguous (only the region connected to the spot you clicked)
             </label>
-            <div class="form-hint">Unchecked = remove every matching colour anywhere in the image.</div>
+            <div class="form-hint">Unchecked = remove every matching color anywhere in the image.</div>
         </div>
     }
 
@@ -99,12 +113,12 @@
     @if (_sourceInfo is not null)
     {
         <button class="btn btn-primary btn-lg" @onclick="Apply"
-                disabled="@(_seedX is null || _applying)">
+                disabled="@(!HasSpot || _applying)">
             <i class="bi bi-magic"></i> Apply &amp; Save
         </button>
-        @if (_seedX is null && _source.Url is not null)
+        @if (!HasSpot && _source.Url is not null)
         {
-            <div class="form-hint">Click a pixel in the image above to enable Apply.</div>
+            <div class="form-hint">Click a pixel in the image above, or enter its X and Y, to enable Apply.</div>
         }
     }
 
@@ -172,6 +186,7 @@
     // Seed in SOURCE pixel coordinates; marker position as a percentage of the displayed image.
     private int? _seedX;
     private int? _seedY;
+    private bool HasSpot => _seedX is not null && _seedY is not null;
     private double _markerLeftPct;
     private double _markerTopPct;
 
@@ -266,8 +281,8 @@
     /// Map a click on the rendered image to a SOURCE pixel. OffsetX/OffsetY are the click position
     /// within the element's content box (display coords). We read the element's ACTUAL natural and
     /// rendered size from JS (getElementRect) and scale: sourceX = OffsetX * naturalW / renderedW.
-    /// The seed is clamped to [0, W-1] × [0, H-1]. We also stash the marker position as a percentage
-    /// of the rendered size so the marker stays put regardless of responsive resizing.
+    /// The marker's place goes along as a share of the rendered size, so that it stays put when the
+    /// page is resized.
     /// </summary>
     private async Task OnImageClick(Microsoft.AspNetCore.Components.Web.MouseEventArgs e)
     {
@@ -288,21 +303,39 @@
             var sx = (int)Math.Round(e.OffsetX * scaleX);
             var sy = (int)Math.Round(e.OffsetY * scaleY);
 
-            _seedX = Math.Clamp(sx, 0, _sourceInfo.Width - 1);
-            _seedY = Math.Clamp(sy, 0, _sourceInfo.Height - 1);
-
             // Marker as a percentage of the rendered box (robust to later responsive resizes).
-            _markerLeftPct = Math.Clamp(e.OffsetX / rect.RenderedWidth * 100.0, 0, 100);
-            _markerTopPct = Math.Clamp(e.OffsetY / rect.RenderedHeight * 100.0, 0, 100);
-
-            // A fresh seed invalidates any prior Apply result.
-            ResetResult();
-            await RenderPreviewAsync();
+            await TakeSpotAsync(sx, sy, (e.OffsetX / rect.RenderedWidth, e.OffsetY / rect.RenderedHeight));
         }
         catch (Exception ex)
         {
             _error = $"Could not register click: {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// Takes the seed from a click or from the two fields, and holds it inside [0, W-1] × [0, H-1]. With only one
+    /// of the two numbers there is no spot yet. <paramref name="marker"/> is the click's own place in the picture,
+    /// from 0 to 1, which lies between two pixels in a picture that is shown enlarged.
+    /// </summary>
+    private async Task TakeSpotAsync(int? x, int? y, (double Left, double Top)? marker = null)
+    {
+        if (_sourceInfo is null || _fileBytes is null) return;
+
+        _seedX = x is null ? null : Math.Clamp(x.Value, 0, _sourceInfo.Width - 1);
+        _seedY = y is null ? null : Math.Clamp(y.Value, 0, _sourceInfo.Height - 1);
+
+        // A fresh seed invalidates any prior Apply result.
+        ResetResult();
+        if (_seedX is not { } seedX || _seedY is not { } seedY)
+        {
+            _preview.Clear();
+            return;
+        }
+
+        var (left, top) = marker ?? ((double)seedX / _sourceInfo.Width, (double)seedY / _sourceInfo.Height);
+        _markerLeftPct = Math.Clamp(left * 100.0, 0, 100);
+        _markerTopPct = Math.Clamp(top * 100.0, 0, 100);
+        await RenderPreviewAsync();
     }
 
     private async Task OnToleranceChanged(ChangeEventArgs e)
@@ -358,6 +391,7 @@
 
             var pngBytes = await Task.Run(() =>
                 FloodFillPreviewEngine.RenderPreviewPng(bytes, seedX, seedY, tol, contig));
+            if (seedX != _seedX || seedY != _seedY) return; // another spot by now, or none
 
             _preview.Publish(Paths, pngBytes, "png");
             _error = _preview.IsMissing
@@ -415,7 +449,7 @@
                 }
                 else
                 {
-                    _error = "Save cancelled.";
+                    _error = "Save canceled.";
                 }
             }
             else if (!string.IsNullOrWhiteSpace(_sourcePath))

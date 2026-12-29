@@ -19,7 +19,6 @@
 .top-bar-breadcrumb a {
     color: var(--text-secondary);
     text-decoration: none;
-    outline: none;
 }
 
 .top-bar-breadcrumb a:hover {
@@ -81,8 +80,8 @@
     font-weight: 700;
     line-height: 16px;
     text-align: center;
-    color: #fff;
-    background: var(--status-warning, #e6a700);
+    color: #000;
+    background: var(--warning-color);
     border-radius: 8px;
     padding: 0 4px;
 }

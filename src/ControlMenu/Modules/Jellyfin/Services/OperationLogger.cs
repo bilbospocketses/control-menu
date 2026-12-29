@@ -1,6 +1,9 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+
 namespace ControlMenu.Modules.Jellyfin.Services;
 
-public class OperationLogger : IDisposable
+public partial class OperationLogger : IDisposable
 {
     private readonly StreamWriter _writer;
     private readonly string _filePath;
@@ -15,20 +18,78 @@ public class OperationLogger : IDisposable
         _utcOffset = utcOffset;
     }
 
-    public static OperationLogger Create(string operation, TimeSpan? utcOffset, ControlMenu.Common.Paths.IDataPathResolver paths)
+    /// <summary>
+    /// A new log in <paramref name="folder"/>, the one chosen in the settings. If that cannot be used (a share
+    /// that is off), the job still runs: its log is in <paramref name="defaultFolder"/> then, and says so.
+    /// </summary>
+    public static OperationLogger Create(string operation, TimeSpan? utcOffset, string folder, string defaultFolder)
     {
         var offset = utcOffset ?? TimeSpan.Zero;
-        var logDir = Path.Combine(paths.GetLogsDir(), "jellyfin");
-        Directory.CreateDirectory(logDir);
+        string? problem = null;
+        OperationLogger logger;
+        try
+        {
+            logger = CreateIn(folder, operation, offset);
+        }
+        catch (Exception ex) when (IsFolderProblem(ex) && !IsSameFolder(folder, defaultFolder))
+        {
+            problem = $"The log folder {folder} cannot be used, so this log is in the default folder: {ex.Message}";
+            logger = CreateIn(defaultFolder, operation, offset);
+        }
 
-        var now = DateTimeOffset.UtcNow.ToOffset(offset);
-        var timestamp = now.ToString("yyyyMMdd_HHmmss");
-        var filePath = Path.Combine(logDir, $"{operation}_{timestamp}.log");
-        var writer = new StreamWriter(filePath, append: false) { AutoFlush = true };
-
-        var logger = new OperationLogger(writer, filePath, offset);
         logger.Log("START", operation);
+        if (problem is not null) logger.Step(problem);
+        DeleteOldLogs(operation, logger.FilePath);
         return logger;
+    }
+
+    private const int LogsKeptPerJob = 50;
+
+    /// <summary>The newest logs of this job in the folder of <paramref name="newLog"/> stay.</summary>
+    private static void DeleteOldLogs(string operation, string newLog)
+    {
+        var old = LogsIn(Path.GetDirectoryName(newLog)!)
+            .Where(f => OwnName().Match(Path.GetFileName(f)).Groups[1].Value == operation && !PathComparer.Equals(f, Path.GetFullPath(newLog)))
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .Skip(LogsKeptPerJob - 1);
+        foreach (var file in old)
+        {
+            try { File.Delete(file); }
+            catch (Exception ex) when (IsFolderProblem(ex)) { /* it stays */ }
+        }
+    }
+
+    private static OperationLogger CreateIn(string folder, string operation, TimeSpan offset)
+    {
+        Directory.CreateDirectory(folder);
+        var timestamp = DateTimeOffset.UtcNow.ToOffset(offset).ToString("yyyyMMdd_HHmmss");
+        var filePath = Path.Combine(folder, $"{operation}_{timestamp}.log");
+        return new OperationLogger(new StreamWriter(filePath, append: false) { AutoFlush = true }, filePath, offset);
+    }
+
+    private static bool IsFolderProblem(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
+    private static bool IsSameFolder(string one, string other)
+    {
+        try { return PathComparer.Equals(FullPath(one), FullPath(other)); }
+        catch (Exception ex) when (IsFolderProblem(ex)) { return false; }
+    }
+
+    private static string FullPath(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+
+    // The folder can be one that other programs write into, too: no other file is shown or deleted.
+    [GeneratedRegex(@"\A(.+)_[0-9]{8}_[0-9]{6}\.log\z")]
+    private static partial Regex OwnName();
+
+    /// <summary>Our logs in a folder; none if it cannot be read.</summary>
+    private static string[] LogsIn(string folder)
+    {
+        try { return [.. Directory.GetFiles(FullPath(folder), "*.log").Where(f => OwnName().IsMatch(Path.GetFileName(f)))]; }
+        catch (Exception ex) when (IsFolderProblem(ex)) { return []; }
     }
 
     /// <summary>
@@ -39,7 +100,9 @@ public class OperationLogger : IDisposable
     {
         if (string.IsNullOrEmpty(setting) || setting == "UTC")
             return TimeSpan.Zero;
-        return TimeSpan.TryParse(setting, out var offset) ? offset : TimeSpan.Zero;
+        // The list in the settings writes "+05:30"; TimeSpan knows a minus only.
+        var text = setting.StartsWith('+') ? setting[1..] : setting;
+        return TimeSpan.TryParse(text, CultureInfo.InvariantCulture, out var offset) ? offset : TimeSpan.Zero;
     }
 
     public void Log(string level, string message)
@@ -62,13 +125,15 @@ public class OperationLogger : IDisposable
     public static string GetDefaultBackupDirectory(ControlMenu.Common.Paths.IDataPathResolver paths) =>
         paths.GetJellyfinBackupsDir();
 
-    public static IReadOnlyList<OperationLogEntry> GetRecentLogs(int count, ControlMenu.Common.Paths.IDataPathResolver paths)
+    /// <summary>
+    /// The newest logs of both folders together. The default one can hold some from before a folder was
+    /// chosen, or from when that could not be used.
+    /// </summary>
+    public static IReadOnlyList<OperationLogEntry> GetRecentLogs(int count, string folder, string defaultFolder)
     {
-        var logDir = GetDefaultLogDirectory(paths);
-        if (!Directory.Exists(logDir)) return [];
-
         var entries = new List<OperationLogEntry>();
-        var files = Directory.GetFiles(logDir, "*.log")
+        var files = LogsIn(folder).Concat(LogsIn(defaultFolder))
+            .Distinct(PathComparer)
             .OrderByDescending(f => File.GetLastWriteTimeUtc(f))
             .Take(count);
 
@@ -97,7 +162,7 @@ public class OperationLogger : IDisposable
                     Summary: lastLine
                 ));
             }
-            catch (IOException)
+            catch (Exception ex) when (IsFolderProblem(ex))
             {
                 // Skip files that can't be read
             }

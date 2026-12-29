@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace ControlMenu.Services.Verification;
@@ -28,7 +29,7 @@ public sealed class WindowsAuthenticodeInspector : IAuthenticodeInspector
             var leafCn = cert.GetNameInfo(X509NameType.SimpleName, forIssuer: false);
             subjectCn = string.IsNullOrEmpty(leafCn) ? null : "CN=" + leafCn;
         }
-        catch { return new AuthenticodeInfo(false, false, null); }
+        catch (Exception ex) { return new AuthenticodeInfo(false, false, null, ReadProblemOf(ex)); }
 
         // WinVerifyTrust opens the file independently by path; two reads are acceptable because the
         // target is a controlled just-downloaded temp artifact (path is stable between these calls).
@@ -54,6 +55,16 @@ public sealed class WindowsAuthenticodeInspector : IAuthenticodeInspector
     /// </summary>
     internal static bool IsTrustedResult(int hr) =>
         hr == S_OK || hr == CERT_E_REVOCATION_FAILURE || hr == CRYPT_E_REVOCATION_OFFLINE;
+
+    // Seen on Windows, 2026-12-29: a file without a signature gives this number, and so does a broken signature.
+    private const int CRYPT_E_NO_MATCH = unchecked((int)0x80092009);
+
+    /// <summary>
+    /// Why a signature could not be read, without the period at the end. Null if there simply is none.
+    /// Internal for the same reason as <see cref="IsTrustedResult"/>.
+    /// </summary>
+    internal static string? ReadProblemOf(Exception ex) =>
+        ex is CryptographicException { HResult: CRYPT_E_NO_MATCH } ? null : ex.Message.TrimEnd('.');
 
     [SupportedOSPlatform("windows")]
     private static bool WinVerifyTrustValid(string filePath)

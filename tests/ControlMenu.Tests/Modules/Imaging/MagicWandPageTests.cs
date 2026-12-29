@@ -86,6 +86,37 @@ public class MagicWandPageTests : BunitContext, IDisposable
         Assert.Single(cut.FindAll("input[type=checkbox]")); // the Contiguous checkbox
     }
 
+    /// <summary>"Seed" is a word of the code. The page speaks of the spot that was clicked.</summary>
+    [Fact]
+    public void ThePage_SpeaksOfTheSpotThatWasClicked_AndNotOfASeed()
+    {
+        var (b64, _) = TinyPng();
+        JSInterop.Setup<FilePickerResult?>("filePickerOpen", _ => true)
+            .SetResult(new FilePickerResult("logo.png", b64));
+        _svc.Setup(s => s.GetInfoAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ImageInfo(16, 16, "PNG", false, 256));
+        JSInterop.Setup<ElementRect?>("getElementRect", _ => true)
+            .SetResult(new ElementRect(16, 16, 16, 16));
+        var cut = Render<MagicWand>();
+        string Text() => PageText.Of(cut);
+
+        cut.Find("button.btn-secondary").Click();
+        cut.WaitForStateOrHung(() => cut.FindAll("img.wand-image").Count > 0);
+
+        Assert.Contains("How close a color must be to the spot you clicked to be removed. A higher number removes more.", Text());
+        Assert.Contains("Contiguous (only the region connected to the spot you clicked)", Text());
+        Assert.Contains("remove every matching color anywhere in the image", Text());
+        Assert.Contains("no spot clicked yet", Text());
+        Assert.DoesNotContain("seed", Text(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("colour", Text()); // spelling: allow (what must not come back)
+
+        cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 5, OffsetY = 5 });
+        cut.WaitForStateOrHung(() => cut.FindAll(".seed-marker").Count > 0);
+
+        Assert.Contains("you clicked (5, 5)", Text());
+        Assert.DoesNotContain("seed", Text(), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void Apply_IsDisabled_UntilSeedSet()
     {
@@ -200,6 +231,103 @@ public class MagicWandPageTests : BunitContext, IDisposable
         // tracked /temp copies. Dispose is idempotent, so the context's later teardown is a no-op.
         ((IDisposable)cut.Instance).Dispose();
         Assert.Empty(Directory.GetFiles(tempDir, "*.png"));
+    }
+
+    // Without a mouse: the spot is entered as two numbers beside the picture.
+
+    /// <summary>The page with a picture of 16 x 8 pixels, and what the last Apply was asked for.</summary>
+    private (IRenderedComponent<MagicWand> Page, List<BackgroundRemoveOptions> Applied) WithAPicture()
+    {
+        var bytes = TestImages.CreatePng(16, 8, (_, _) => TestImages.Color.White);
+        JSInterop.Setup<FilePickerResult?>("filePickerOpen", _ => true).SetResult(new FilePickerResult("logo.png", Convert.ToBase64String(bytes)));
+        JSInterop.Setup<ElementRect?>("getElementRect", _ => true).SetResult(new ElementRect(16, 8, 16, 8));
+        JSInterop.Setup<string?>("filePickerSaveAs", _ => true).SetResult("logo-nobg.png");
+        _svc.Setup(s => s.GetInfoAsync(It.IsAny<byte[]>(), It.IsAny<CancellationToken>())).ReturnsAsync(new ImageInfo(16, 8, "PNG", false, 256));
+        var applied = new List<BackgroundRemoveOptions>();
+        _svc.Setup(s => s.RemoveBackgroundAsync(It.IsAny<byte[]>(), It.IsAny<BackgroundRemoveOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((byte[] _, BackgroundRemoveOptions options, CancellationToken _) => applied.Add(options)).ReturnsAsync(bytes);
+        var cut = Render<MagicWand>();
+        cut.Find("button.btn-secondary").Click();
+        cut.WaitForStateOrHung(() => cut.FindAll("img.wand-image").Count > 0);
+        return (cut, applied);
+    }
+
+    private static AngleSharp.Dom.IElement? Field(IRenderedComponent<MagicWand> cut, string axis) =>
+        cut.FindAll("label").FirstOrDefault(l => l.TextContent.Trim() == $"{axis} (pixels)")?.GetAttribute("for") is { } id ? cut.Find($"#{id}") : null;
+
+    private static void Enter(IRenderedComponent<MagicWand> cut, string axis, string value)
+    {
+        Assert.NotNull(Field(cut, axis));
+        Field(cut, axis)!.Change(value);
+    }
+
+    private static (string?, string?) Entered(IRenderedComponent<MagicWand> cut) => (Field(cut, "X")?.GetAttribute("value"), Field(cut, "Y")?.GetAttribute("value"));
+
+    private static bool CanApply(IRenderedComponent<MagicWand> cut) => !cut.Find("button.btn-primary").HasAttribute("disabled");
+
+    [Fact]
+    public void ASpotThatIsEntered_DoesWhatAClickDoes()
+    {
+        var (cut, applied) = WithAPicture();
+        var source = cut.Find("img.wand-image").GetAttribute("src");
+
+        Enter(cut, "X", "5");
+        Assert.False(CanApply(cut)); // one number is no spot
+        Assert.Empty(cut.FindAll(".seed-marker"));
+        Enter(cut, "Y", "6");
+        WaitForNewPicture(cut, source);
+
+        Assert.Contains("you clicked (5, 6)", PageText.Of(cut));
+        Assert.Equal("left:31.25%; top:75%;", cut.Find(".seed-marker").GetAttribute("style"));
+        Assert.True(CanApply(cut));
+        cut.Find("button.btn-primary").Click();
+        cut.WaitForStateOrHung(() => applied.Count > 0);
+        Assert.Equal((5, 6), (applied[0].SeedX, applied[0].SeedY));
+    }
+
+    [Theory]
+    [InlineData("999", "-3", "15", "0")]
+    [InlineData("-1", "8", "0", "7")]
+    [InlineData("15", "7", "15", "7")]
+    public void ASpotThatIsEntered_StaysInsideThePicture(string x, string y, string heldX, string heldY)
+    {
+        var (cut, _) = WithAPicture();
+
+        Enter(cut, "X", x);
+        Enter(cut, "Y", y);
+
+        Assert.Equal((heldX, heldY), Entered(cut));
+        Assert.Equal(("0", "15", "0", "7"), (Field(cut, "X")!.GetAttribute("min"), Field(cut, "X")!.GetAttribute("max"), Field(cut, "Y")!.GetAttribute("min"), Field(cut, "Y")!.GetAttribute("max")));
+    }
+
+    [Fact]
+    public void AClick_FillsTheFields_AndAnEmptiedFieldTakesTheSpotAway()
+    {
+        var (cut, _) = WithAPicture();
+        var source = cut.Find("img.wand-image").GetAttribute("src");
+        cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 3, OffsetY = 2 });
+        WaitForNewPicture(cut, source);
+        Assert.Equal(("3", "2"), Entered(cut));
+
+        Enter(cut, "X", "");
+
+        Assert.False(CanApply(cut));
+        Assert.Empty(cut.FindAll(".seed-marker"));
+        Assert.Equal(source, cut.Find("img.wand-image").GetAttribute("src"));
+        Assert.Contains("Click a pixel in the image above, or enter its X and Y, to enable Apply.", PageText.Of(cut));
+    }
+
+    [Fact]
+    public void ThePicture_HasATextInItsPlace()
+    {
+        var (cut, _) = WithAPicture();
+        var source = cut.Find("img.wand-image").GetAttribute("src");
+        Assert.Equal("The image you selected", cut.Find("img.wand-image").GetAttribute("alt"));
+
+        cut.Find("img.wand-image").Click(new MouseEventArgs { OffsetX = 3, OffsetY = 2 });
+        WaitForNewPicture(cut, source);
+
+        Assert.Equal("The image without the background", cut.Find("img.wand-image").GetAttribute("alt"));
     }
 
     public new void Dispose()

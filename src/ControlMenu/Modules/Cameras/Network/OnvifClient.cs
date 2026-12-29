@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
@@ -89,7 +90,7 @@ public class OnvifClient : IOnvifClient
     {
         var nonceBytes = RandomNumberGenerator.GetBytes(16);
         var nonce = Convert.ToBase64String(nonceBytes);
-        var created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var created = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
         var digestBytes = SHA1.HashData(nonceBytes
             .Concat(Encoding.UTF8.GetBytes(created))
             .Concat(Encoding.UTF8.GetBytes(password)).ToArray());

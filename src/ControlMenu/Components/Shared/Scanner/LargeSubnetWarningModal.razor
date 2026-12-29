@@ -1,6 +1,6 @@
 @using ControlMenu.Services.Network
 
-<div class="dialog-overlay" @onclick="Cancel">
+<Modal Label="Large subnet" OnDismiss="Cancel" CloseOnOutsideClick="true">
     <div class="dialog" @onclick:stopPropagation="true">
         <h3>Large subnet</h3>
         <p>
@@ -13,7 +13,7 @@
             <button class="btn btn-warning" @onclick="Confirm">Scan anyway</button>
         </div>
     </div>
-</div>
+</Modal>
 
 @code {
     [Parameter] public int TotalHosts { get; set; }

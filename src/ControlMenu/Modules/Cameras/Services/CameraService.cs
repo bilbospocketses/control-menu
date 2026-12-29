@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
 using ControlMenu.Data;
 using ControlMenu.Modules.Cameras.Entities;
 using ControlMenu.Services;
@@ -5,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace ControlMenu.Modules.Cameras.Services;
 
-public class CameraService : ICameraService
+public partial class CameraService : ICameraService
 {
     private const string Module = "cameras";
     private readonly IDbContextFactory<AppDbContext> _dbFactory;
@@ -56,8 +58,7 @@ public class CameraService : ICameraService
         if (camera.LastSeen is null) camera.LastSeen = _timeProvider.GetUtcNow().UtcDateTime;
         db.Cameras.Add(camera);
         await db.SaveChangesAsync();
-        await _config.SetSecretAsync($"camera-{camera.Id:N}-username", username, Module);
-        await _config.SetSecretAsync($"camera-{camera.Id:N}-password", password, Module);
+        await StoreLoginAsync(camera.Id, username, password);
         _notifier.NotifyChanged();
         return camera;
     }
@@ -67,24 +68,57 @@ public class CameraService : ICameraService
         using var db = await _dbFactory.CreateDbContextAsync();
         var existing = await db.Cameras.FindAsync(camera.Id)
             ?? throw new InvalidOperationException($"Camera {camera.Id} not found.");
+        // The picture comes from the port in the stream address. It can be another one than the port in the
+        // list, so only a changed port goes there.
+        var streamUrl = camera.Port == existing.Port ? camera.RtspStreamUrl : WithPort(camera.RtspStreamUrl, camera.Port);
         db.Entry(existing).CurrentValues.SetValues(camera);
+        existing.RtspStreamUrl = streamUrl;
         await db.SaveChangesAsync();
         _notifier.NotifyChanged();
     }
 
+    /// <summary>The same address with this port. By text, so that the rest stays as the camera gave it.</summary>
+    private static string? WithPort(string? streamUrl, int port) =>
+        streamUrl is null ? null : HostAndPort().Replace(streamUrl, "${host}:" + port.ToString(CultureInfo.InvariantCulture), 1);
+
+    [GeneratedRegex(@"\A(?<host>rtsps?://(?:[^/?#@]*@)?(?:\[[^\]]*\]|[^/:?#]*))(?::[0-9]*)?", RegexOptions.IgnoreCase)]
+    private static partial Regex HostAndPort();
+
     public async Task SetCredentialsAsync(Guid id, string username, string password)
     {
-        await _config.SetSecretAsync($"camera-{id:N}-username", username, Module);
-        await _config.SetSecretAsync($"camera-{id:N}-password", password, Module);
+        await StoreLoginAsync(id, username, password);
         // go2rtc's config holds the login, so it has to be written again.
         _notifier.NotifyChanged();
     }
 
+    /// <summary>A camera without a login has nothing stored: an encrypted empty text would count as a login
+    /// that cannot be read, once another account opens the data.</summary>
+    private async Task StoreLoginAsync(Guid id, string username, string password)
+    {
+        if (username.Length == 0 && password.Length == 0)
+        {
+            await DeleteLoginAsync(id);
+            return;
+        }
+        await _config.SetSecretAsync($"camera-{id:N}-username", username, Module);
+        await _config.SetSecretAsync($"camera-{id:N}-password", password, Module);
+    }
+
+    private async Task DeleteLoginAsync(Guid id)
+    {
+        await _config.DeleteSettingAsync($"camera-{id:N}-username", Module);
+        await _config.DeleteSettingAsync($"camera-{id:N}-password", Module);
+    }
+
     public async Task<(string Username, string Password)?> GetCredentialsAsync(Guid id)
     {
+        // First: a secret that cannot be read looks like none below.
+        if (await IsLoginUnreadableAsync(id)) return null;
+
         var user = await _config.GetSecretAsync($"camera-{id:N}-username", Module);
         var pass = await _config.GetSecretAsync($"camera-{id:N}-password", Module);
-        return string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass) ? null : (user, pass);
+        if (string.IsNullOrEmpty(user) && string.IsNullOrEmpty(pass)) return ("", "");
+        return string.IsNullOrEmpty(user) || pass is null ? null : (user, pass);
     }
 
     public async Task<bool> IsLoginUnreadableAsync(Guid id) =>
@@ -98,8 +132,7 @@ public class CameraService : ICameraService
         if (camera is null) return;
         db.Cameras.Remove(camera);
         await db.SaveChangesAsync();
-        await _config.DeleteSettingAsync($"camera-{id:N}-username", Module);
-        await _config.DeleteSettingAsync($"camera-{id:N}-password", Module);
+        await DeleteLoginAsync(id);
         _notifier.NotifyChanged();
     }
 
@@ -122,11 +155,7 @@ public class CameraService : ICameraService
         db.Cameras.RemoveRange(cameras);
         await db.SaveChangesAsync();
 
-        foreach (var cam in cameras)
-        {
-            await _config.DeleteSettingAsync($"camera-{cam.Id:N}-username", Module);
-            await _config.DeleteSettingAsync($"camera-{cam.Id:N}-password", Module);
-        }
+        foreach (var cam in cameras) await DeleteLoginAsync(cam.Id);
 
         _notifier.NotifyChanged();
         return cameras.Count;

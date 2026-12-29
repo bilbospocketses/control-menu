@@ -20,6 +20,8 @@
     --success-color: #198754;
     --warning-color: #ffc107;
     --info-color: #2563eb;
+    /* Writing on a ground of --success-color, --accent-color, --danger-color or --text-muted. */
+    --ink-on-color: #ffffff;
     /* Semantic alert/badge background + text pairs (consumed by module .razor.css). */
     --success-bg: #d4edda;
     --success-text: #155724;
@@ -53,6 +55,7 @@
     --success-color: #50c878;
     --warning-color: #ffd866;
     --info-color: #60a5fa;
+    --ink-on-color: #1a1a1a;
     /* Semantic alert/badge pairs — tinted bg over --card-bg, theme-colour text. */
     --success-bg: rgba(80, 200, 120, 0.15);
     --success-text: #50c878;

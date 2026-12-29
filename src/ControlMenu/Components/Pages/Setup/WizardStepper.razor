@@ -66,13 +66,13 @@
     .stepper-item.active .stepper-dot {
         border-color: var(--accent-color);
         background: var(--accent-color);
-        color: #fff;
+        color: var(--ink-on-color);
     }
 
     .stepper-item.completed .stepper-dot {
-        border-color: var(--status-ok);
-        background: var(--status-ok);
-        color: #fff;
+        border-color: var(--success-color);
+        background: var(--success-color);
+        color: var(--ink-on-color);
     }
 
     .stepper-label {
@@ -87,7 +87,7 @@
     }
 
     .stepper-item.completed .stepper-label {
-        color: var(--status-ok);
+        color: var(--success-color);
     }
 
     .stepper-connector {
@@ -100,6 +100,6 @@
     }
 
     .stepper-connector.completed {
-        background: var(--status-ok);
+        background: var(--success-color);
     }
 </style>

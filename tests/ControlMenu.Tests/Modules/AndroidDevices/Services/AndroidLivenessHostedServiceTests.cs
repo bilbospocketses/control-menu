@@ -78,4 +78,24 @@ public class AndroidLivenessHostedServiceTests
         await svc.RunOneTickForTestsAsync(default);
         _deviceService.Verify(s => s.GetAllDevicesAsync(), Times.Exactly(2));
     }
+
+    /// <summary>No page can save one below 0. Zero is "off", as the page says.</summary>
+    [Theory]
+    [InlineData("-5")]
+    [InlineData("often")]
+    public async Task AnIntervalThatIsNone_CountsAsTheDefault(string interval)
+    {
+        _config.Setup(c => c.GetSettingAsync("discovery-interval", null)).ReturnsAsync(interval);
+        _deviceService.Setup(s => s.GetAllDevicesAsync()).ReturnsAsync(new List<Device>());
+        var svc = CreateService();
+
+        await svc.RunOneTickForTestsAsync(default);
+        _deviceService.Verify(s => s.GetAllDevicesAsync(), Times.Once);
+        _time.Advance(TimeSpan.FromSeconds(299));
+        await svc.RunOneTickForTestsAsync(default);
+        _deviceService.Verify(s => s.GetAllDevicesAsync(), Times.Once);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await svc.RunOneTickForTestsAsync(default);
+        _deviceService.Verify(s => s.GetAllDevicesAsync(), Times.Exactly(2));
+    }
 }

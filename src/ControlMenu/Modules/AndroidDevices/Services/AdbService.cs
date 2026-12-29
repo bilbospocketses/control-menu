@@ -35,6 +35,20 @@ public partial class AdbService : IAdbService
     private Task<CommandResult> AdbAsync(IReadOnlyList<string> args, CancellationToken ct = default) =>
         _executor.ExecuteResolvedAsync(_resolver, "android-devices", "adb", args, null, ct);
 
+    /// <summary>Runs one command in the device's shell and throws <see cref="AdbCommandException"/> if it was not done.</summary>
+    /// <param name="secret">The command holds a PIN. A shell can repeat it in its error, so none of the output is told.</param>
+    private async Task DoAsync(string ip, int port, string[] command, CancellationToken ct, bool secret = false)
+    {
+        var result = await AdbAsync(Device(ip, port, ["shell", ..command]), ct);
+        if (result.TimedOut || result.ExitCode != 0) throw Refused(result, secret);
+    }
+
+    private static AdbCommandException Refused(CommandResult result, bool secret = false)
+    {
+        var output = (string.IsNullOrWhiteSpace(result.StandardError) ? result.StandardOutput : result.StandardError).Trim();
+        return new(secret || output.Length == 0 ? $"adb ended with code {result.ExitCode}" : $"adb ended with code {result.ExitCode}: {output}");
+    }
+
     public async Task<bool> ConnectAsync(string ip, int port, CancellationToken ct = default)
     {
         var result = await AdbAsync(["connect", Endpoint(ip, port)], ct);
@@ -56,15 +70,20 @@ public partial class AdbService : IAdbService
         return PowerState.Asleep;
     }
 
+    // A restart cuts the connection the command came over, and adb then ends with an error. It counts as
+    // refused only if adb says that it did not reach the device.
+    private static readonly string[] NotReached = ["not found", "offline", "unauthorized", "no devices"];
+
     public async Task RebootAsync(string ip, int port, CancellationToken ct = default)
     {
-        await AdbAsync(Device(ip, port, "shell", "reboot"), ct);
+        var result = await AdbAsync(Device(ip, port, "shell", "reboot"), ct);
+        if (result.TimedOut) throw new AdbNoAnswerException();
+        if (result.ExitCode != 0 && NotReached.Any(text => result.StandardError.Contains(text, StringComparison.OrdinalIgnoreCase)))
+            throw Refused(result);
     }
 
-    public async Task TogglePowerAsync(string ip, int port, CancellationToken ct = default)
-    {
-        await AdbAsync(Device(ip, port, "shell", "input", "keyevent", "KEYCODE_POWER"), ct);
-    }
+    public Task TogglePowerAsync(string ip, int port, CancellationToken ct = default) =>
+        DoAsync(ip, port, ["input", "keyevent", "KEYCODE_POWER"], ct);
 
     public async Task<string> GetScreensaverAsync(string ip, int port, CancellationToken ct = default)
     {
@@ -86,7 +105,7 @@ public partial class AdbService : IAdbService
             "SkyFolio" => "com.snapwood.skyfolio/com.snapwood.skyfolio.DreamService",
             _ => "com.google.android.apps.tv.dreamx/.service.Backdrop"
         };
-        await AdbAsync(Device(ip, port, "shell", "settings", "put", "secure", "screensaver_components", component), ct);
+        await DoAsync(ip, port, ["settings", "put", "secure", "screensaver_components", component], ct);
     }
 
     public async Task<int> GetScreenTimeoutAsync(string ip, int port, CancellationToken ct = default)
@@ -95,11 +114,8 @@ public partial class AdbService : IAdbService
         return int.TryParse(result.StandardOutput.Trim(), out var ms) ? ms : 0;
     }
 
-    public async Task SetScreenTimeoutAsync(string ip, int port, int milliseconds, CancellationToken ct = default)
-    {
-        await AdbAsync(Device(ip, port, "shell", "settings", "put", "system", "screen_off_timeout",
-            milliseconds.ToString(CultureInfo.InvariantCulture)), ct);
-    }
+    public Task SetScreenTimeoutAsync(string ip, int port, int milliseconds, CancellationToken ct = default) =>
+        DoAsync(ip, port, ["settings", "put", "system", "screen_off_timeout", milliseconds.ToString(CultureInfo.InvariantCulture)], ct);
 
     public async Task<bool> IsLauncherDisabledAsync(string ip, int port, CancellationToken ct = default)
     {
@@ -109,22 +125,14 @@ public partial class AdbService : IAdbService
 
     public async Task SetLauncherEnabledAsync(string ip, int port, bool enabled, CancellationToken ct = default)
     {
-        if (enabled)
-        {
-            await AdbAsync(Device(ip, port, "shell", "pm", "enable", "com.google.android.apps.tv.launcherx"), ct);
-            await AdbAsync(Device(ip, port, "shell", "pm", "enable", "com.google.android.tungsten.setupwraith"), ct);
-        }
-        else
-        {
-            await AdbAsync(Device(ip, port, "shell", "pm", "disable-user", "--user", "0", "com.google.android.apps.tv.launcherx"), ct);
-            await AdbAsync(Device(ip, port, "shell", "pm", "disable-user", "--user", "0", "com.google.android.tungsten.setupwraith"), ct);
-        }
+        string[] change = enabled ? ["pm", "enable"] : ["pm", "disable-user", "--user", "0"];
+        await DoAsync(ip, port, [..change, "com.google.android.apps.tv.launcherx"], ct);
+        // Not every TV has this one, so its answer does not count.
+        await AdbAsync(Device(ip, port, ["shell", ..change, "com.google.android.tungsten.setupwraith"]), ct);
     }
 
-    public async Task StartShizukuAsync(string ip, int port, CancellationToken ct = default)
-    {
-        await AdbAsync(Device(ip, port, "shell", "sh", "/storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh"), ct);
-    }
+    public Task StartShizukuAsync(string ip, int port, CancellationToken ct = default) =>
+        DoAsync(ip, port, ["sh", "/storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh"], ct);
 
     public async Task<IReadOnlyList<string>> ListProjectivyBackupsAsync(string ip, int port, CancellationToken ct = default)
     {
@@ -148,9 +156,12 @@ public partial class AdbService : IAdbService
             throw new ArgumentException("Invalid Projectivy backup filename.", nameof(filename));
         }
 
-        await AdbAsync(Device(ip, port, "shell", "am", "start", "-a", "android.intent.action.VIEW",
+        var result = await AdbAsync(Device(ip, port, "shell", "am", "start", "-a", "android.intent.action.VIEW",
             "-d", $"file:///storage/emulated/0/Projectivy-Backups/{filename}",
             "-n", "com.spocky.projengmenu/.ui.launcherActivities.ImportSettingsActivity"), ct);
+        // "am start" ends with 0 also if there is no such app; then it only writes "Error: ...".
+        if (result.TimedOut || result.ExitCode != 0 || $"{result.StandardOutput}\n{result.StandardError}".Split('\n').Any(line => line.StartsWith("Error:", StringComparison.Ordinal)))
+            throw Refused(result);
     }
 
     public async Task<IReadOnlyList<string>> GetConnectedDevicesAsync(CancellationToken ct = default)
@@ -216,10 +227,10 @@ public partial class AdbService : IAdbService
         }
 
         // Exact sequence from the original PowerShell script — no delays, separate adb calls
-        await AdbAsync(Device(ip, port, "shell", "input", "keyevent", "26"), ct);
-        await AdbAsync(Device(ip, port, "shell", "input", "keyevent", "82"), ct);
-        await AdbAsync(Device(ip, port, "shell", "input", "text", pin), ct);
-        await AdbAsync(Device(ip, port, "shell", "input", "keyevent", "66"), ct);
+        await DoAsync(ip, port, ["input", "keyevent", "26"], ct);
+        await DoAsync(ip, port, ["input", "keyevent", "82"], ct);
+        await DoAsync(ip, port, ["input", "text", pin], ct, secret: true);
+        await DoAsync(ip, port, ["input", "keyevent", "66"], ct);
     }
 
     public async Task DisconnectAllAsync(CancellationToken ct = default)

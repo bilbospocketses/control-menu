@@ -38,10 +38,9 @@ public class ScanMergeHelperTests
     public void FindUnregisteredAdbConnected_ExcludeMatchIsCaseInsensitive()
     {
         // Hosts can appear as uppercase or lowercase when a hostname-style entry
-        // reaches adb. IPs are numeric so mixed-case wouldn't happen, but defensive
-        // matching is cheap.
-        var adb = new[] { "192.168.1.10:5555" };
-        var exclude = new[] { "192.168.1.10:5555" };
+        // reaches adb.
+        var adb = new[] { "Device.Local:5555" };
+        var exclude = new[] { "device.local:5555" };
         var result = ScanMergeHelper.FindUnregisteredAdbConnected(adb, exclude);
         Assert.Empty(result);
     }

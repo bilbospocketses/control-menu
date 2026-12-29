@@ -105,12 +105,10 @@ using (var scope = app.Services.CreateScope())
 }
 
 // Refresh sidebar nav when cameras change (Add/Update/Delete/Enabled-toggle/Rename). CamerasChanged
-// fires on the camera-CRUD thread, so offload to a worker — never block it on async — and keep the
-// refresh exception-safe so a failed reload can't fault the notifying caller (#21).
-var cameraNotifier = app.Services.GetRequiredService<ICameraChangeNotifier>();
-var cameraNavScopeFactory = app.Services.GetRequiredService<IServiceScopeFactory>();
-cameraNotifier.CamerasChanged += () =>
-    _ = Task.Run(() => CamerasModule.RefreshEnabledNavAsync(cameraNavScopeFactory, app.Logger));
+// fires on the camera-CRUD thread; CameraNav loads on a worker and never throws, so it neither blocks
+// nor faults the notifying caller (#21).
+var cameraNav = app.Services.GetRequiredService<CameraNav>();
+app.Services.GetRequiredService<ICameraChangeNotifier>().CamerasChanged += () => _ = cameraNav.RefreshAsync();
 
 // Read the launcher's note about the last update, once per start. Settings → General shows the result.
 app.Services.GetRequiredService<ControlMenu.Services.Update.AppUpdateResult>().ReadNote();

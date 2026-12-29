@@ -1,5 +1,9 @@
 <div class="settings-grid-cell @(FullRow ? "settings-grid-cell-full" : "")">
-    @if (Label is not null)
+    @if (Label is not null && For is not null)
+    {
+        <label class="settings-grid-cell-label" for="@For">@Label</label>
+    }
+    else if (Label is not null)
     {
         <span class="settings-grid-cell-label">@Label</span>
     }
@@ -12,6 +16,8 @@
 
 @code {
     [Parameter] public RenderFragment? Label { get; set; }
+    /// <summary>The id of the one field in the cell, if there is one.</summary>
+    [Parameter] public string? For { get; set; }
     [Parameter] public RenderFragment? ChildContent { get; set; }
     [Parameter] public RenderFragment? Hint { get; set; }
     [Parameter] public bool FullRow { get; set; }

@@ -4,10 +4,12 @@ using System.Text.RegularExpressions;
 using ControlMenu.Modules.Cameras.Entities;
 using ControlMenu.Modules.Cameras.Services;
 using ControlMenu.Services;
+using ControlMenu.Tests.Data;
 using ControlMenu.Tests.TestHelpers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ControlMenu.Tests.Modules.Cameras.Services;
@@ -333,16 +335,18 @@ public class Go2RtcServiceStartTests : IDisposable
     [Fact]
     public async Task TheFileThatGo2RtcReads_HoldsTheCameras_AndOnlyOurSettings()
     {
-        var withoutLogin = Cam(4, null).Id;
+        var (withoutLogin, unreadable) = (Cam(4, null).Id, Cam(5, null).Id);
         _cameras.Setup(c => c.GetEnabledAsync()).ReturnsAsync(new List<Camera>
         {
             Cam(1, "rtsp://203.0.113.9/live?channel=1&subtype=0"), // names a foreign host and no port
             Cam(2, "http://192.168.1.12/video.mjpg"),              // not rtsp
             Cam(3, null),
-            Cam(4, null),                                          // no login stored
+            Cam(4, null),                                          // needs no login
+            Cam(5, null),                                          // its login cannot be read
         });
         _cameras.Setup(c => c.GetCredentialsAsync(It.IsAny<Guid>())).ReturnsAsync(("admin", "p@ss: #1"));
-        _cameras.Setup(c => c.GetCredentialsAsync(withoutLogin)).ReturnsAsync(((string, string)?)null);
+        _cameras.Setup(c => c.GetCredentialsAsync(withoutLogin)).ReturnsAsync(("", ""));
+        _cameras.Setup(c => c.GetCredentialsAsync(unreadable)).ReturnsAsync(((string, string)?)null);
         Put(_ownExe, Says("1.9.14"));
 
         await _sut.StartAsync(default);
@@ -351,10 +355,82 @@ public class Go2RtcServiceStartTests : IDisposable
             streams:
               camera-00000000000000000000000000000001: 'rtsp://admin:p%40ss%3A%20%231@192.168.1.11:554/live?channel=1&subtype=0'
               camera-00000000000000000000000000000003: 'rtsp://admin:p%40ss%3A%20%231@192.168.1.13:554'
+              camera-00000000000000000000000000000004: 'rtsp://192.168.1.14:554'
 
             """.ReplaceLineEndings("\n"),
             File.ReadAllText(Path.Combine(_paths.GetConfigDir(), "go2rtc.yaml")).ReplaceLineEndings("\n"));
     }
+
+    /// <summary>
+    /// One camera, with the real services and two accounts on one database: what is stored decides what go2rtc
+    /// gets. A mock would hide the trap, because a secret that cannot be read looks like none.
+    /// </summary>
+    private async Task<string> StreamsForAsync(Func<CameraService, IConfigurationService, IConfigurationService, Guid, Task> store)
+    {
+        var keys = Path.Combine(_root, "keys");
+        Directory.CreateDirectory(keys);
+        using var other = new KeyRingAccount(keys);
+        using var own = new KeyRingAccount(keys);
+        using var db = TestDbContextFactory.CreateFactory();
+        ConfigurationService Config(KeyRingAccount account) => new(db, account.Start(), NullLogger<ConfigurationService>.Instance);
+        CameraService Cameras(IConfigurationService config) => new(db, config, Mock.Of<ICameraChangeNotifier>(), TimeProvider.System);
+        var (ownConfig, otherConfig) = (Config(own), Config(other));
+        var id = Cam(1, null).Id;
+        await store(Cameras(otherConfig), ownConfig, otherConfig, id);
+        var cameras = Cameras(ownConfig);
+        if (await cameras.GetAsync(id) is null)
+        {
+            using var context = db.CreateDbContext();
+            context.Cameras.Add(Cam(1, "rtsp://192.168.1.11:8554/live"));
+            await context.SaveChangesAsync();
+        }
+        _cameras.Setup(c => c.GetEnabledAsync()).Returns(cameras.GetEnabledAsync);
+        _cameras.Setup(c => c.GetCredentialsAsync(It.IsAny<Guid>())).Returns((Guid c) => cameras.GetCredentialsAsync(c));
+        _cameras.Setup(c => c.IsLoginUnreadableAsync(It.IsAny<Guid>())).Returns((Guid c) => cameras.IsLoginUnreadableAsync(c));
+        Put(_ownExe, Says("1.9.14"));
+
+        await _sut.StartAsync(default);
+
+        return string.Concat(File.ReadAllLines(ConfigFile).Where(line => line.Contains("camera-")).Select(line => line[(line.IndexOf(": ", StringComparison.Ordinal) + 2)..]));
+    }
+
+    [Theory]
+    [InlineData(null, null, "'rtsp://192.168.1.11:8554/live'")]
+    [InlineData("", "", "'rtsp://192.168.1.11:8554/live'")] // as 1.3.2 stored it
+    [InlineData("admin", "", "'rtsp://admin:@192.168.1.11:8554/live'")]
+    [InlineData("admin", "secret", "'rtsp://admin:secret@192.168.1.11:8554/live'")]
+    public async Task WhatIsStored_DecidesTheLoginInTheStream(string? username, string? password, string stream) =>
+        Assert.Equal(stream, await StreamsForAsync(async (_, own, _, id) =>
+        {
+            if (username is not null) await own.SetSecretAsync($"camera-{id:N}-username", username, "cameras");
+            if (password is not null) await own.SetSecretAsync($"camera-{id:N}-password", password, "cameras");
+        }));
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task ALoginThatCannotBeRead_NeverBecomesAStreamWithoutOne(bool username, bool password)
+    {
+        Assert.Empty(await StreamsForAsync(async (_, own, other, id) =>
+        {
+            // An empty other half: the one that would look most like "no login".
+            await (username ? other : own).SetSecretAsync($"camera-{id:N}-username", username ? "admin" : "", "cameras");
+            await (password ? other : own).SetSecretAsync($"camera-{id:N}-password", password ? "secret" : "", "cameras");
+        }));
+
+        Assert.Contains(_log.Lines, line => line.Contains("skipped") && line.Contains("its login cannot be read by this account"));
+        Assert.DoesNotContain(_log.Lines, line => line.Contains("no credentials stored"));
+    }
+
+    [Fact]
+    public async Task ACameraAddedWithoutALogin_KeepsItsStream_UnderAnotherAccount() =>
+        Assert.Equal("'rtsp://192.168.1.11:8554/live'", await StreamsForAsync(async (cameras, _, _, _) =>
+        {
+            var camera = Cam(1, "rtsp://192.168.1.11:8554/live");
+            camera.Enabled = true;
+            await cameras.AddAsync(camera, "", "");
+        }));
 
     [Fact]
     public async Task TheLimitsAreOnTheCommandLine_AfterTheFile_SoNoFileCanOpenIt()
@@ -451,6 +527,22 @@ public class Go2RtcServiceStartTests : IDisposable
         Assert.Contains(_log.Errors, e => e is InvalidOperationException { Message: "database gone" });
     }
 
+    [Theory]
+    [InlineData("open rtsp://admin:secret@10.0.0.7/stream", "open rtsp://***@10.0.0.7/stream")]
+    [InlineData("open rtsp://admin@10.0.0.7:554", "open rtsp://***@10.0.0.7:554")]
+    [InlineData("rtsp://a:b@10.0.0.7/1 then http://c:d@10.0.0.8/2", "rtsp://***@10.0.0.7/1 then http://***@10.0.0.8/2")]
+    [InlineData("rtsps://admin:p%40ss@10.0.0.7/stream", "rtsps://***@10.0.0.7/stream")]
+    [InlineData("rtsp://admin:p@ss@10.0.0.7/stream", "rtsp://***@10.0.0.7/stream")]
+    [InlineData("open rtsp://10.0.0.7:554/a@b", "open rtsp://10.0.0.7:554/a@b")]
+    [InlineData("listen on 127.0.0.1:1984, ask someone@example.com", "listen on 127.0.0.1:1984, ask someone@example.com")]
+    public void ALoginInALineOfGo2Rtc_IsNotLogged(string line, string expected)
+    {
+        _sut.LogOutput(line);
+        _sut.LogErrorOutput(line);
+
+        Assert.Equal([$"Debug go2rtc: {expected}", $"Warning go2rtc stderr: {expected}"], _log.Lines);
+    }
+
     [Fact]
     public void TheHashTheAppExpects_IsTheOneTheInstallerBundles()
     {
@@ -506,6 +598,7 @@ public class Go2RtcServiceStartTests : IDisposable
     private sealed class ListLogger : ILogger<Go2RtcService>
     {
         public List<Exception?> Errors { get; } = [];
+        public List<string> Lines { get; } = [];
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
 
@@ -513,6 +606,7 @@ public class Go2RtcServiceStartTests : IDisposable
             Func<TState, Exception?, string> formatter)
         {
             if (logLevel == LogLevel.Error) Errors.Add(exception);
+            Lines.Add($"{logLevel} {formatter(state, exception)}");
         }
     }
 }

@@ -1,6 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
+using System.Xml.Linq;
 using ControlMenu.Modules.Cameras.Network;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -64,6 +67,37 @@ public class OnvifClientTests
         Assert.Contains("<wsse:UsernameToken>", body);
         Assert.Contains("<wsse:Username>admin</wsse:Username>", body);
         Assert.Contains("<wsse:Password Type=", body);
+    }
+
+    /// <summary>A Finnish time has dots, a Thai year is 2569, and a Saudi one can be 1448: a camera refuses each of them.</summary>
+    [Theory]
+    [InlineData("en-US")]
+    [InlineData("fi-FI")]
+    [InlineData("th-TH")]
+    [InlineData("ar-SA")]
+    public async Task TheLogin_HasTheSameTime_InEveryLanguage(string language)
+    {
+        var resp = new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("") };
+        var sut = CreateClient(resp, out var requests);
+        var before = DateTimeOffset.UtcNow.AddSeconds(-1); // the text has no fractions
+        var own = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo(language);
+            await Record.ExceptionAsync(() => sut.GetDeviceInformationAsync("http://192.168.1.50/onvif/device_service", "admin", "secret", default));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = own;
+        }
+
+        var token = XDocument.Parse(await Assert.Single(requests).Content!.ReadAsStringAsync()).Descendants().Single(e => e.Name.LocalName == "UsernameToken");
+        string Text(string name) => token.Elements().Single(e => e.Name.LocalName == name).Value;
+        var created = Text("Created");
+        Assert.Matches(@"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z", created);
+        Assert.InRange(DateTimeOffset.Parse(created, CultureInfo.InvariantCulture), before, DateTimeOffset.UtcNow);
+        byte[] signed = [.. Convert.FromBase64String(Text("Nonce")), .. Encoding.UTF8.GetBytes(created + "secret")];
+        Assert.Equal(Convert.ToBase64String(SHA1.HashData(signed)), Text("Password"));
     }
 
     [Fact]

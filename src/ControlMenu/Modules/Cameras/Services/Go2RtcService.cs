@@ -230,9 +230,9 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
             return null;
         }
 
-        var encodedUser = Uri.EscapeDataString(username);
-        var encodedPass = Uri.EscapeDataString(password);
-        return $"{scheme}://{encodedUser}:{encodedPass}@{host}:{resolvedPort}{pathAndQuery}";
+        // Without a user name there is no login: ":@" would be one with an empty name.
+        var login = username.Length == 0 ? "" : $"{Uri.EscapeDataString(username)}:{Uri.EscapeDataString(password)}@";
+        return $"{scheme}://{login}{host}:{resolvedPort}{pathAndQuery}";
     }
 
     /// <summary>
@@ -294,7 +294,9 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
             var creds = await cameraService.GetCredentialsAsync(cam.Id);
             if (creds is null)
             {
-                _logger.LogWarning("Camera {Name} ({Id}) skipped — no credentials stored", cam.Name, cam.Id);
+                // Never a stream without a login instead: the camera would refuse it, and nobody would know why.
+                _logger.LogWarning("Camera {Name} ({Id}) skipped - {Reason}", cam.Name, cam.Id,
+                    await cameraService.IsLoginUnreadableAsync(cam.Id) ? "its login cannot be read by this account" : "half of its login is missing");
                 continue;
             }
             var (username, password) = creds.Value;
@@ -543,22 +545,27 @@ public class Go2RtcService : IHostedService, IDisposable, IGo2RtcService
         // Must be called under _lock
         _process = new Process { StartInfo = StartInfoFor(exePath), EnableRaisingEvents = true };
 
-        _process.OutputDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrEmpty(e.Data))
-                _logger.LogDebug("go2rtc: {Line}", e.Data);
-        };
-        _process.ErrorDataReceived += (_, e) =>
-        {
-            if (!string.IsNullOrEmpty(e.Data))
-                _logger.LogWarning("go2rtc stderr: {Line}", e.Data);
-        };
+        _process.OutputDataReceived += (_, e) => LogOutput(e.Data);
+        _process.ErrorDataReceived += (_, e) => LogErrorOutput(e.Data);
         _process.Exited += OnProcessExited;
         _process.Start();
         _process.BeginOutputReadLine();
         _process.BeginErrorReadLine();
         _logger.LogInformation("go2rtc started (PID {Pid})", _process.Id);
     }
+
+    internal void LogOutput(string? line)
+    {
+        if (!string.IsNullOrEmpty(line)) _logger.LogDebug("go2rtc: {Line}", WithoutLogins(line));
+    }
+
+    internal void LogErrorOutput(string? line)
+    {
+        if (!string.IsNullOrEmpty(line)) _logger.LogWarning("go2rtc stderr: {Line}", WithoutLogins(line));
+    }
+
+    /// <summary>The addresses in a line without the user name and password in front of the last @.</summary>
+    private static string WithoutLogins(string line) => Regex.Replace(line, @"://[^/\s]*@", "://***@");
 
     internal virtual async Task WaitForReadyAsync(CancellationToken ct = default)
     {

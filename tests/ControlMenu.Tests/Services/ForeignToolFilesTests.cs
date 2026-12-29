@@ -101,6 +101,17 @@ public sealed class ForeignToolFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task AForeignFile_IsNamed_AlsoWhileTheProgramIsMissing()
+    {
+        File.Delete(Exe("one"));
+        var foreign = Foreign("one", "note.txt");
+
+        var ex = await Assert.ThrowsAsync<ForeignToolFileException>(() => Resolver().ResolveAsync("tools", "one"));
+
+        Assert.Equal(foreign, ex.File);
+    }
+
+    [Fact]
     public async Task AForeignDependenciesFolder_RefusesEveryTool()
     {
         _owners.Foreign.Add(_deps);

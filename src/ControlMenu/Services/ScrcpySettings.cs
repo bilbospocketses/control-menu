@@ -132,13 +132,18 @@ public record ScrcpySettings(
     public async Task SaveAsync(IConfigurationService config, Guid deviceId)
     {
         if (Codec is not null) await config.SetSettingAsync($"scrcpy-codec-{deviceId}", Codec, Module);
-        if (Encoder is not null) await config.SetSettingAsync($"scrcpy-encoder-{deviceId}", Encoder, Module);
+        await StoreAsync("encoder", Encoder);
         if (Bitrate.HasValue) await config.SetSettingAsync($"scrcpy-bitrate-{deviceId}", Bitrate.Value.ToString(), Module);
         if (MaxFps.HasValue) await config.SetSettingAsync($"scrcpy-maxfps-{deviceId}", MaxFps.Value.ToString(), Module);
         if (MaxSize.HasValue) await config.SetSettingAsync($"scrcpy-maxsize-{deviceId}", MaxSize.Value.ToString(), Module);
         if (Audio.HasValue) await config.SetSettingAsync($"scrcpy-audio-{deviceId}", Audio.Value.ToString(), Module);
-        if (AudioSource is not null) await config.SetSettingAsync($"scrcpy-audiosource-{deviceId}", AudioSource, Module);
-        if (AudioCodec is not null) await config.SetSettingAsync($"scrcpy-audiocodec-{deviceId}", AudioCodec, Module);
+        await StoreAsync("audiosource", AudioSource);
+        await StoreAsync("audiocodec", AudioCodec);
+
+        // Without one, the one stored before must not come back.
+        Task StoreAsync(string key, string? value) => value is null
+            ? config.DeleteSettingAsync($"scrcpy-{key}-{deviceId}", Module)
+            : config.SetSettingAsync($"scrcpy-{key}-{deviceId}", value, Module);
     }
 
     public static async Task SaveProbeCacheAsync(IConfigurationService config, Guid deviceId, ScrcpyProbeResult probe)

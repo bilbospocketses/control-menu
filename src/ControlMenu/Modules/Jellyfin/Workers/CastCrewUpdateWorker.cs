@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Net;
 using System.Text.Json;
 using ControlMenu.Modules.Jellyfin.Services;
 using ControlMenu.Services;
@@ -17,15 +19,17 @@ public class CastCrewUpdateWorker
     private readonly IEmailService _email;
     private readonly IConfigurationService _config;
     private readonly OperationLogger? _logger;
+    private readonly TimeProvider _clock;
 
     public CastCrewUpdateWorker(IJellyfinService jellyfinService, IBackgroundJobService jobService,
-        IEmailService emailService, IConfigurationService configService, OperationLogger? logger = null)
+        IEmailService emailService, IConfigurationService configService, OperationLogger? logger = null, TimeProvider? clock = null)
     {
         _jellyfin = jellyfinService;
         _jobService = jobService;
         _email = emailService;
         _config = configService;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task ExecuteAsync(Guid jobId, CancellationToken cancellationToken)
@@ -73,6 +77,10 @@ public class CastCrewUpdateWorker
             var errors = 0;
 
             using var semaphore = new SemaphoreSlim(MaxConcurrency);
+            // Stops the job's other requests once one of them shows that none can succeed.
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            string? reasonToEnd = null;
+            var causes = new ConcurrentDictionary<string, int>();
 
             // Process in batches
             var batchNumber = 0;
@@ -89,15 +97,24 @@ public class CastCrewUpdateWorker
                 var batch = persons.Skip(batchStart).Take(BatchSize).ToList();
                 var tasks = batch.Select(async person =>
                 {
-                    await semaphore.WaitAsync(cancellationToken);
+                    try { await semaphore.WaitAsync(stop.Token); }
+                    catch (OperationCanceledException) when (Volatile.Read(ref reasonToEnd) is not null) { return; }
                     try
                     {
-                        await ProcessPersonWithRetryAsync(person, apiConfig, cancellationToken);
+                        await ProcessPersonWithRetryAsync(person, apiConfig, stop.Token);
                         Interlocked.Increment(ref processed);
                     }
-                    catch
+                    catch (OperationCanceledException) when (Volatile.Read(ref reasonToEnd) is not null)
+                    {
+                        // Cut off, not failed.
+                    }
+                    catch (Exception ex)
                     {
                         Interlocked.Increment(ref errors);
+                        if (!(ex is OperationCanceledException && cancellationToken.IsCancellationRequested))
+                            causes.AddOrUpdate(ex is OperationCanceledException ? "Jellyfin did not answer in time" : ex.Message, 1, (_, n) => n + 1);
+                        if (ReasonToEnd(ex) is { } reason && Interlocked.CompareExchange(ref reasonToEnd, reason, null) is null)
+                            stop.Cancel();
                     }
                     finally
                     {
@@ -106,6 +123,7 @@ public class CastCrewUpdateWorker
                 });
 
                 await Task.WhenAll(tasks);
+                if (reasonToEnd is not null) break;
                 batchNumber++;
 
                 // Update progress
@@ -119,6 +137,10 @@ public class CastCrewUpdateWorker
                     _logger?.Step($"Progress: {currentIndex:N0}/{totalOverall:N0} ({progress}%) — {processed:N0} succeeded, {errors:N0} failed");
             }
 
+            // Thousands of people can fail for one reason: a line for each cause, not for each person.
+            foreach (var (cause, count) in causes.OrderByDescending(c => c.Value).ThenBy(c => c.Key, StringComparer.Ordinal))
+                _logger?.Fail($"{count:N0} could not be requested: {cause}");
+
             // Save final state
             var resultData = JsonSerializer.Serialize(new
             {
@@ -128,20 +150,22 @@ public class CastCrewUpdateWorker
                 LastProcessedIndex = startIndex + processed + errors
             });
 
-            if (cancellationToken.IsCancellationRequested ||
+            if (reasonToEnd is not null)
+            {
+                await EndAsync(jobId, reasonToEnd, resultData);
+            }
+            else if (cancellationToken.IsCancellationRequested ||
                 (await _jobService.GetJobAsync(jobId))?.CancellationRequested == true)
             {
-                var cancelMsg = $"Cancelled after processing {processed:N0} of {totalOverall:N0}. Resume supported.";
+                var cancelMsg = $"Canceled after processing {processed:N0} of {totalOverall:N0}. Resume supported.";
                 _logger?.Fail(cancelMsg);
                 await _jobService.FailJobAsync(jobId, cancelMsg, resultData);
-                await SendNotificationAsync("Cancelled", cancelMsg);
+                await SendNotificationAsync("Canceled", cancelMsg);
             }
             else if (processed == 0 && errors > 0)
             {
                 var failMsg = $"0 of {totalOverall:N0} persons succeeded — all {errors:N0} updates failed";
-                _logger?.Fail(failMsg);
-                await _jobService.FailJobAsync(jobId, failMsg, resultData);
-                await SendNotificationAsync("Failed", failMsg);
+                await EndAsync(jobId, failMsg, resultData);
             }
             else
             {
@@ -153,12 +177,16 @@ public class CastCrewUpdateWorker
         }
         catch (OperationCanceledException)
         {
-            _logger?.Fail("Cancelled by token");
+            _logger?.Fail("Canceled by token");
             try
             {
-                await _jobService.FailJobAsync(jobId, "Cancelled. Resume supported on next run.");
+                await _jobService.FailJobAsync(jobId, "Canceled. Resume supported on next run.");
             }
             catch { /* best effort — scope may be disposed */ }
+        }
+        catch (Exception ex) when (ReasonToEnd(ex) is not null)
+        {
+            await EndAsync(jobId, ReasonToEnd(ex)!, resultData: null);
         }
         catch (Exception ex)
         {
@@ -166,6 +194,26 @@ public class CastCrewUpdateWorker
             await _jobService.FailJobAsync(jobId, ex.Message);
         }
     }
+
+    private async Task EndAsync(Guid jobId, string message, string? resultData)
+    {
+        _logger?.Fail(message);
+        await _jobService.FailJobAsync(jobId, message, resultData);
+        await SendNotificationAsync("Failed", message);
+    }
+
+    /// <summary>What to tell the user if every further request would fail in the same way, or null.</summary>
+    private static string? ReasonToEnd(Exception ex) => ex switch
+    {
+        JellyfinRedirectException leadsOn => leadsOn.Message,
+        HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden } refused =>
+            $"Jellyfin refused the API key ({(int)refused.StatusCode}). Check it in Settings > Jellyfin, then start the job again.",
+        _ => null,
+    };
+
+    /// <summary>An answer 4xx stays the same, but for the two that ask for another try.</summary>
+    private static bool IsWorthAnotherTry(Exception ex) => ex is not HttpRequestException { StatusCode: { } code }
+        || (int)code is < 400 or > 499 || code is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests;
 
     private async Task ProcessPersonWithRetryAsync(JellyfinPerson person, JellyfinApiConfig apiConfig, CancellationToken ct)
     {
@@ -180,9 +228,9 @@ public class CastCrewUpdateWorker
             {
                 throw; // don't retry job cancellations — but do retry per-request timeouts
             }
-            catch (Exception) when (attempt < MaxRetries)
+            catch (Exception ex) when (attempt < MaxRetries && ReasonToEnd(ex) is null && IsWorthAnotherTry(ex))
             {
-                await Task.Delay(RetryDelayMs * attempt, ct);
+                await Task.Delay(TimeSpan.FromMilliseconds(RetryDelayMs * attempt), _clock, ct);
             }
         }
     }
@@ -191,7 +239,8 @@ public class CastCrewUpdateWorker
     {
         try
         {
-            var to = await _config.GetSettingAsync("notification-email");
+            var to = await _config.GetSettingAsync("jellyfin-castcrew-notify-email");
+            if (string.IsNullOrWhiteSpace(to)) to = await _config.GetSettingAsync("notification-email");
             if (string.IsNullOrEmpty(to)) return;
 
             var subject = $"Cast & Crew Update — {status}";

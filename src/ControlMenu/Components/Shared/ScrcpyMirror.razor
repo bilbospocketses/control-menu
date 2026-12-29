@@ -21,7 +21,7 @@
             <a href="/android-power-tools">Request permission on the Power Tools page</a>, then reload.
         </div>
     }
-    else if (Loading)
+    else if (Loading || _baseUrl is null)
     {
         <div class="scrcpy-loading">
             <div class="spinner-border text-primary" role="status">
@@ -31,7 +31,7 @@
     }
     else if (Inline)
     {
-        <iframe @ref="_iframeRef" src="@StreamUrl" class="scrcpy-iframe" tabindex="0"
+        <iframe @ref="_iframeRef" src="@StreamUrl" class="scrcpy-iframe" title="Screen of the device" tabindex="0"
                 allow="autoplay; fullscreen" @onload="FocusIframe" @key="_renderKey"></iframe>
     }
     else
@@ -60,7 +60,9 @@
 
     private int _renderKey;
     private bool _embedBlocked;
-    private string _baseUrl = string.Empty;
+    // Null until the check in OnInitializedAsync has ended: Blazor draws once before that, and a
+    // frame without this address asks Control Menu itself for /embed.html.
+    private string? _baseUrl;
 
     protected override async Task OnInitializedAsync()
     {

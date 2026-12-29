@@ -61,6 +61,17 @@ public class ImageServiceRasterizeSvgTests
     }
 
     [Fact]
+    public async Task RasterizeSvgAsync_WithoutASize_SaysWhatIsWrong()
+    {
+        var svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"0\"></svg>";
+
+        var error = await Assert.ThrowsAsync<ImagingException>(() =>
+            _fx.Service.RasterizeSvgAsync(Utf8(svg), new RasterizeOptions { Sizes = [16], OutputFormat = "png" }));
+
+        Assert.Equal("This SVG has no size: its width or height comes out as zero, so it cannot be converted.", error.Message);
+    }
+
+    [Fact]
     public async Task RasterizeSvgAsync_Ico_ProducesValidIco()
     {
         var options = new RasterizeOptions { Sizes = [32, 64, 128], OutputFormat = "ico" };

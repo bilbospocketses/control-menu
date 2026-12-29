@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using ControlMenu.Modules.Jellyfin.Services;
 using ControlMenu.Services;
 using ControlMenu.Services.Update;
@@ -181,19 +178,30 @@ public sealed class BackupsInProgramFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task ATwinThatIsAFileLink_IsNoTwin()
+    {
+        var old = Path.Combine(_current, "MyBackups");
+        Put(old, Database, "the only one");
+        Directory.CreateDirectory(_chosen); // a folder of its own; only the file in it leads back
+        File.CreateSymbolicLink(Path.Combine(_chosen, Database), Path.Combine(old, Database));
+
+        Assert.StartsWith($"There are Jellyfin backups in {old},", await LookAsync());
+    }
+
+    [Fact]
     public async Task WhereNoProbeCanBeWritten_ThereIsNoTwin()
     {
         var old = Path.Combine(_current, "MyBackups");
         Put(old, Database, "a database");
         Put(_chosen, Database, "a database");
-        WriteProtect(_chosen, true);
+        TestFolders.WriteProtect(_chosen, true);
         try
         {
             Assert.StartsWith($"There are Jellyfin backups in {old},", await LookAsync());
         }
         finally
         {
-            WriteProtect(_chosen, false);
+            TestFolders.WriteProtect(_chosen, false);
         }
         Assert.Equal([Path.Combine(_chosen, Database)], AllIn(_chosen));
     }
@@ -212,7 +220,7 @@ public sealed class BackupsInProgramFolderTests : IDisposable
     public async Task AFolderThatCannotBeRead_IsInTheWay_AndIsNamed()
     {
         var closed = Directory.CreateDirectory(Path.Combine(_current, "closed")).FullName;
-        Close(closed, true);
+        TestFolders.Close(closed, true);
         try
         {
             var obstacle = await LookAsync();
@@ -222,48 +230,15 @@ public sealed class BackupsInProgramFolderTests : IDisposable
         }
         finally
         {
-            Close(closed, false);
+            TestFolders.Close(closed, false);
         }
-    }
-
-    /// <summary>Takes the right to list the folder from the account of the test, or gives it back.</summary>
-    private static void Close(string folder, bool close) =>
-        Deny(folder, close, UnixFileMode.None, OperatingSystem.IsWindows() ? FileSystemRights.ListDirectory : 0);
-
-    /// <summary>The same for the right to make files in it.</summary>
-    private static void WriteProtect(string folder, bool protect) =>
-        Deny(folder, protect, UnixFileMode.UserRead | UnixFileMode.UserExecute, OperatingSystem.IsWindows() ? FileSystemRights.CreateFiles : 0);
-
-    private static void Deny(string folder, bool close, UnixFileMode left, FileSystemRights denied)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(folder, close ? left : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            return;
-        }
-        using var identity = WindowsIdentity.GetCurrent();
-        var info = new DirectoryInfo(folder);
-        var security = info.GetAccessControl(AccessControlSections.Access);
-        var rule = new FileSystemAccessRule(identity.User!, denied, AccessControlType.Deny);
-        if (close) security.AddAccessRule(rule); else security.RemoveAccessRule(rule);
-        info.SetAccessControl(security);
     }
 
     /// <summary>One per test: it is deleted by itself at the end.</summary>
     private void MakeLink(string link, string target)
     {
         _link = link;
-        if (OperatingSystem.IsWindows())
-        {
-            // A junction, which needs no administrator rights.
-            using var mklink = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-                $"/d /c mklink /J \"{link}\" \"{target}\"") { UseShellExecute = false, CreateNoWindow = true })!;
-            mklink.WaitForExit();
-        }
-        else
-        {
-            Directory.CreateSymbolicLink(link, target);
-        }
+        TestFolders.MakeLink(link, target);
     }
 
     [Fact]

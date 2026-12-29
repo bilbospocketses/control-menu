@@ -9,6 +9,12 @@ window.controlMenu.getModuleIconRectTop = (moduleId) => {
     return el ? el.getBoundingClientRect().top : 0;
 };
 
+/** Puts the focus on that element: where the flyout was opened from. */
+window.controlMenu.focusFlyoutAnchor = (moduleId) => {
+    const el = document.querySelector(`[data-flyout-anchor="${moduleId}"]`);
+    if (el) el.focus();
+};
+
 /**
  * Numeric-token resize subscription. Returns a token that the caller passes to
  * unsubscribeFlyoutResize. Pattern mirrors themeManager.subscribeBlazor in

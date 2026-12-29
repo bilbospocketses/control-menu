@@ -12,7 +12,7 @@
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source Image</label>
+        <label for="source-path" class="form-label">Source Image</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -27,15 +27,15 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.png"
                    @bind="_sourcePath" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
-    <div class="form-group">
-        <label class="form-label">Icon Sizes</label>
+    <div class="form-group" role="group" aria-labelledby="icon-sizes-label">
+        <label id="icon-sizes-label" class="form-label">Icon Sizes</label>
         <div class="size-options">
             @foreach (var size in _availableSizes)
             {
@@ -182,7 +182,7 @@
                 }
                 else
                 {
-                    _error = "Save cancelled.";
+                    _error = "Save canceled.";
                 }
             }
             else if (!string.IsNullOrWhiteSpace(_sourcePath))

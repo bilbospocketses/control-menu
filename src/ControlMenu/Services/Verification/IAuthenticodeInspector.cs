@@ -1,6 +1,8 @@
 namespace ControlMenu.Services.Verification;
 
-public record AuthenticodeInfo(bool IsSigned, bool IsTrusted, string? SubjectCn);
+/// <param name="ReadProblem">Why the signature could not be read: the system's message. Null for a signed file,
+/// for one without a signature, and on every system but Windows.</param>
+public record AuthenticodeInfo(bool IsSigned, bool IsTrusted, string? SubjectCn, string? ReadProblem = null);
 
 public interface IAuthenticodeInspector
 {

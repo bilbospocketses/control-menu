@@ -37,6 +37,7 @@ public class MediaCardsPageTests : BunitContext, IDisposable
         Services.AddSingleton(jobs.Object);
         Services.AddSingleton<ILogger<MediaCards>>(NullLogger<MediaCards>.Instance);
         Services.AddSingleton<IDataPathResolver>(new TestPathResolver(_temp));
+        Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(Mock.Of<IConfigurationService>(), new TestPathResolver(_temp)));
         Services.AddSingleton(Mock.Of<IHostApplicationLifetime>());
     }
 

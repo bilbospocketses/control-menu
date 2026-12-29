@@ -7,6 +7,8 @@ using ControlMenu.Modules.AndroidDevices.Services;
 using ControlMenu.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 using Moq;
 
 namespace ControlMenu.Tests.Modules.AndroidDevices;
@@ -130,5 +132,52 @@ public class DeviceDashboardResilienceTests : BunitContext
         _adb.Verify(a => a.UnlockWithPinAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<string>()),
             now is null ? Times.Never() : Times.Once());
         Assert.Contains(now is null ? "No PIN can be read for this Phone. Nothing was sent." : "Phone unlocked.", cut.Markup);
+    }
+
+    /// <summary>With the real adb service, so that its message is the one that is logged.</summary>
+    [Fact]
+    public void AnUnlockThatFails_IsLogged_WithoutThePin()
+    {
+        var log = new ListLogger<DeviceDashboard>();
+        Services.AddSingleton<ILogger<DeviceDashboard>>(log);
+        var executor = new Mock<ICommandExecutor>();
+        executor.Setup(e => e.ExecuteAsync("adb", It.IsAny<IReadOnlyList<string>>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, IReadOnlyList<string> args, string? _, CancellationToken _) =>
+                args.Contains("text") ? new CommandResult(1, "", $"Error: {string.Join(' ', args)}", false) : new CommandResult(0, "connected", "", false));
+        var resolver = new Mock<IDependencyPathResolver>();
+        resolver.Setup(x => x.ResolveAsync("android-devices", "adb", It.IsAny<CancellationToken>())).ReturnsAsync("adb");
+        Services.AddSingleton<IAdbService>(new AdbService(executor.Object, resolver.Object));
+        var device = new Device { Id = Guid.NewGuid(), Type = DeviceType.AndroidPhone, ModuleId = "android-devices", Name = "Pixel", MacAddress = "", LastKnownIp = "1.2.3.4", AdbPort = 5555 };
+        _devices.Setup(s => s.GetAllDevicesAsync()).ReturnsAsync([device]);
+        _config.Setup(c => c.GetSecretAsync($"device-pin-{device.Id}", null)).ReturnsAsync("4711");
+        var cut = Render<DeviceDashboard>(p => p
+            .Add(d => d.Title, "Android Phone").Add(d => d.Icon, "bi-phone").Add(d => d.DeviceType, DeviceType.AndroidPhone).Add(d => d.DeviceKind, "phone"));
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Unlock").Click();
+
+        Assert.Contains("Failed to unlock Phone.", cut.Markup);
+        var (level, text, error) = Assert.Single(log.Entries);
+        Assert.Equal(LogLevel.Warning, level);
+        Assert.IsType<AdbCommandException>(error);
+        Assert.DoesNotContain("4711", text + error);
+    }
+
+    /// <summary>A device added by hand has no address yet, only its MAC.</summary>
+    [Theory]
+    [InlineData("192.168.1.7", "Connected")]
+    [InlineData(null, "Disconnected")]
+    public void ADeviceAddedByHand_ConnectsWhenThePageOpens(string? found, string shown)
+    {
+        var device = new Device { Id = Guid.NewGuid(), Type = DeviceType.AndroidPhone, ModuleId = "android-devices", Name = "Pixel", MacAddress = "aa-bb-cc-dd-ee-ff", AdbPort = 5555 };
+        _devices.Setup(s => s.GetAllDevicesAsync()).ReturnsAsync([device]);
+        _net.Setup(n => n.ResolveIpFromMacAsync("aa-bb-cc-dd-ee-ff")).ReturnsAsync(found);
+        _adb.Setup(a => a.ConnectAsync(It.IsAny<string>(), It.IsAny<int>())).ReturnsAsync(true);
+
+        var cut = Render<DeviceDashboard>(p => p
+            .Add(d => d.Title, "Android Phone").Add(d => d.Icon, "bi-phone").Add(d => d.DeviceType, DeviceType.AndroidPhone).Add(d => d.DeviceKind, "phone"));
+
+        Assert.Equal(found is null ? [] : [found], _adb.Invocations.Where(i => i.Method.Name == nameof(IAdbService.ConnectAsync)).Select(i => i.Arguments[0]));
+        _devices.Verify(d => d.UpdateLastSeenAsync(device.Id, "192.168.1.7"), found is null ? Times.Never() : Times.AtLeastOnce());
+        Assert.Equal(shown, cut.Find(".status-badge").TextContent.Trim());
     }
 }

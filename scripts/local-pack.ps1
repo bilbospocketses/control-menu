@@ -4,14 +4,16 @@
 #
 # Usage: pwsh scripts/local-pack.ps1 -Version 1.1.0-beta.1
 #
-# Steps (1, 2, 4 and 5 as in .github/workflows/release.yml):
+# Steps (all but 3 as in .github/workflows/release.yml):
 #   1. dotnet publish of the three projects into publish/, with the version
 #   2. scripts/stage-seed.ps1: downloads the bundled tools, checks their
 #      SHA-256 and puts them into publish/seed/dependencies/
 #   3. scripts/assert-bundled-tools.ps1: stops if one of the six tools (adb,
 #      sqlite3, go2rtc, ImageMagick, vtracer, potrace) is not there
-#   4. vpk pack
+#   4. LICENSE and THIRD-PARTY-NOTICES.md go into publish/, then vpk pack
 #   5. scripts/msi-default-programfiles.ps1: gives the MSI its default folder
+#   6. scripts/assert-notices.ps1: stops if the package lacks the license texts
+#      or has a part by others that they do not name
 #
 # Prerequisites:
 #   - Windows and PowerShell 7 (the vendored SDK is run as dotnet.exe)
@@ -29,8 +31,8 @@
 #
 # vpk CLI: installed globally via the vendored SDK's dotnet tool install -g, matching
 #   ws-scrcpy-web's release.yml pattern (NOT vendored under
-#   scripts/dependencies/). Version pinned to match the NuGet package pin
-#   in the csprojs.
+#   scripts/dependencies/). Its version is that of the NuGet package Velopack
+#   in Directory.Packages.props (scripts/velopack-version.ps1).
 #
 # Output: Releases/ControlMenu-stable.msi + delta/full nupkgs +
 #   releases.stable.json feed (Velopack per-channel naming; this script packs
@@ -85,7 +87,8 @@ function Resolve-VendoredDotnet {
 # ---------------------------------------------------------------------------
 function Resolve-Vpk {
     param([Parameter(Mandatory)] [string]$dotnetExe)
-    $vpkVersion = '1.2.0'
+    $vpkVersion = pwsh -NoProfile -File "$PSScriptRoot/velopack-version.ps1"
+    if ($LASTEXITCODE -ne 0) { throw "The version of vpk could not be read (exit $LASTEXITCODE)" }
     $listed = & $dotnetExe tool list -g
     if ($LASTEXITCODE -ne 0) { throw "dotnet tool list failed (exit $LASTEXITCODE)" }
     $listed = $listed | Select-String -Pattern "^vpk\s+$([regex]::Escape($vpkVersion))\s"
@@ -151,6 +154,7 @@ if ($LASTEXITCODE -ne 0) { throw "ControlMenuTray publish failed (exit $LASTEXIT
 Write-Host "Staging the bundled tools..."
 & "$PSScriptRoot/stage-seed.ps1"
 Assert-CmBundledTools -StageRoot (Join-Path $publishDir 'seed/dependencies')
+Copy-Item "$repo/LICENSE", "$repo/THIRD-PARTY-NOTICES.md" $publishDir
 
 # ---------------------------------------------------------------------------
 # vpk pack -- PerMachine MSI, matching ws-scrcpy-web release.yml:99-110
@@ -178,6 +182,8 @@ pwsh -NoProfile -File "$PSScriptRoot/msi-default-programfiles.ps1" $msi
 if ($LASTEXITCODE -ne 0) { throw "The MSI could not be given its default folder (exit $LASTEXITCODE)" }
 pwsh -NoProfile -File "$PSScriptRoot/msi-default-programfiles.ps1" $msi -Check
 if ($LASTEXITCODE -ne 0) { throw "The MSI has not got its default folder (exit $LASTEXITCODE)" }
+pwsh -NoProfile -File "$PSScriptRoot/assert-notices.ps1" (Join-Path $releasesDir "ControlMenu-$Version-stable-full.nupkg")
+if ($LASTEXITCODE -ne 0) { throw "The license texts are not right (exit $LASTEXITCODE)" }
 
 Write-Host ""
 Write-Host "Pack complete. Output in: $releasesDir"

@@ -3,6 +3,7 @@
 @using ControlMenu.Data.Entities
 @using ControlMenu.Data.Enums
 @using ControlMenu.Services
+@using ControlMenu.Services.Network
 @implements IDisposable
 @using ControlMenu.Modules.AndroidDevices.Services
 @using Microsoft.Extensions.DependencyInjection
@@ -90,7 +91,7 @@ else
                 <div class="timeout-controls">
                     <span class="action-status-inline">@FormatTimeout(_screenTimeout)</span>
                     <div class="action-buttons">
-                        <input type="number" @bind="_newTimeout" min="300000" step="60000" placeholder="ms" class="form-input form-input-sm timeout-input" />
+                        <input type="number" aria-label="Screensaver timeout in milliseconds" @bind="_newTimeout" min="300000" step="60000" placeholder="ms" class="form-input form-input-sm timeout-input" />
                         <button class="btn btn-sm btn-primary" @onclick="SetTimeout" disabled="@_busy">Set</button>
                     </div>
                 </div>
@@ -139,7 +140,7 @@ else
                 }
                 else
                 {
-                    <select @bind="_selectedBackup" class="form-select form-select-sm projectivy-select">
+                    <select aria-label="Backup of Projectivy" @bind="_selectedBackup" class="form-select form-select-sm projectivy-select">
                         <option value="">Select a backup...</option>
                         @foreach (var backup in _projectivyBackups)
                         {
@@ -180,6 +181,7 @@ else
     [Inject] private IConfigurationService Config { get; set; } = default!;
     [Inject] private IScrcpyProbeService ProbeService { get; set; } = default!;
     [Inject] private IServiceScopeFactory ScopeFactory { get; set; } = default!;
+    [Inject] private ILogger<GoogleTvDashboard> Logger { get; set; } = default!;
     private DeviceTypePresenceWatcher? _presenceWatcher;
     private Device? _device;
     private ScrcpySettings? _scrcpySettings;
@@ -226,7 +228,7 @@ else
                 _device = devices.FirstOrDefault(d => d.Type == DeviceType.GoogleTV && d.ModuleId == "android-devices");
             }
 
-            if (_device?.LastKnownIp is not null)
+            if (_device is not null && await DeviceAddress.EnsureAsync(_device, NetworkDiscovery, DeviceService) is not null)
             {
                 await ConnectToDevice();
 
@@ -256,29 +258,16 @@ else
 
     private async Task ConnectToDevice()
     {
-        if (_device is null) return;
+        if (_device is null || await DeviceAddress.EnsureAsync(_device, NetworkDiscovery, DeviceService) is not { } address) return;
 
-        // Resolve IP from ARP table if not known
-        if (_device.LastKnownIp is null && !string.IsNullOrEmpty(_device.MacAddress))
-        {
-            var ip = await NetworkDiscovery.ResolveIpFromMacAsync(_device.MacAddress);
-            if (ip is not null)
-            {
-                _device.LastKnownIp = ip;
-                await DeviceService.UpdateLastSeenAsync(_device.Id, ip);
-            }
-        }
-
-        if (_device.LastKnownIp is null) return;
-
-        _connected = await AdbService.ConnectAsync(_device.LastKnownIp, _device.AdbPort);
+        _connected = await AdbService.ConnectAsync(address, _device.AdbPort);
         if (_connected)
         {
-            await DeviceService.UpdateLastSeenAsync(_device.Id, _device.LastKnownIp);
+            await DeviceService.UpdateLastSeenAsync(_device.Id, address);
             await CheckPowerStatus();
             await CheckScreensaver();
-            _screenTimeout = await AdbService.GetScreenTimeoutAsync(_device.LastKnownIp, _device.AdbPort);
-            _launcherDisabled = await AdbService.IsLauncherDisabledAsync(_device.LastKnownIp, _device.AdbPort);
+            _screenTimeout = await AdbService.GetScreenTimeoutAsync(address, _device.AdbPort);
+            _launcherDisabled = await AdbService.IsLauncherDisabledAsync(address, _device.AdbPort);
         }
     }
 
@@ -286,6 +275,7 @@ else
     private int Port => _device?.AdbPort ?? 5555;
 
     private Task CheckPowerStatus() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -295,6 +285,7 @@ else
         () => Notice.Show("Failed to read power status.", "status-warning", "bi-exclamation-triangle"));
 
     private Task TogglePower() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -309,16 +300,26 @@ else
         () => Notice.Show("Failed to toggle power.", "status-warning", "bi-exclamation-triangle"));
 
     private Task RebootDevice() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
             Notice.Show("Rebooting device...", "status-warning", "bi-hourglass-split");
-            await AdbService.RebootAsync(Ip, Port);
-            Notice.Show("Reboot sent. Device will reconnect when ready.", "status-success", "bi-check-circle");
+            try
+            {
+                await AdbService.RebootAsync(Ip, Port);
+                Notice.Show("Reboot sent. Device will reconnect when ready.", "status-success", "bi-check-circle");
+            }
+            catch (AdbNoAnswerException)
+            {
+                Notice.Show("The device gave no answer in time, so it is not known whether it restarts. Please look at the device.",
+                    "status-warning", "bi-exclamation-triangle");
+            }
         },
         () => Notice.Show("Failed to reboot device.", "status-warning", "bi-exclamation-triangle"));
 
     private Task StartShizuku() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -328,6 +329,7 @@ else
         () => Notice.Show("Failed to start Shizuku.", "status-warning", "bi-exclamation-triangle"));
 
     private Task CheckScreensaver() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -336,6 +338,7 @@ else
         () => Notice.Show("Failed to read screensaver.", "status-warning", "bi-exclamation-triangle"));
 
     private Task ToggleScreensaver() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -350,6 +353,7 @@ else
     {
         if (_newTimeout < 300000) return Task.CompletedTask;
         return DashboardGuard.RunAsync(
+            Logger,
             b => _busy = b,
             async () =>
             {
@@ -361,6 +365,7 @@ else
     }
 
     private Task ToggleLauncher() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -372,6 +377,7 @@ else
         () => Notice.Show("Failed to toggle launcher.", "status-warning", "bi-exclamation-triangle"));
 
     private Task LoadProjectivyBackups() => DashboardGuard.RunAsync(
+        Logger,
         b => _busy = b,
         async () =>
         {
@@ -386,6 +392,7 @@ else
         if (string.IsNullOrEmpty(_selectedBackup)) return Task.CompletedTask;
         var backup = _selectedBackup;
         return DashboardGuard.RunAsync(
+            Logger,
             b => _busy = b,
             async () =>
             {

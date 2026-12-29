@@ -188,6 +188,56 @@ public class LauncherLoggerTests : IDisposable
         Assert.Null(ex);
     }
 
+    private const long Limit = 10 * 1024 * 1024;
+
+    /// <summary>A log of that length, zeros but for its first line.</summary>
+    private string MakeLog(long length)
+    {
+        var log = Path.Combine(Directory.CreateDirectory(Path.Combine(_dataRoot, "logs")).FullName, "launcher.log");
+        File.WriteAllText(log, "old lines\n");
+        using var file = File.OpenWrite(log);
+        file.SetLength(length);
+        return log;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ALogOverItsLimit_BecomesTheOlderOne_AndANewOneBegins(bool withAnOlderOne)
+    {
+        var log = MakeLog(Limit + 1);
+        if (withAnOlderOne) File.WriteAllText(log + ".1", "older still");
+
+        LauncherLogger.Info("new", _dataRoot);
+
+        Assert.Equal(["[INFO] new"], File.ReadAllLines(log).Select(line => line[24..]));
+        Assert.Equal(Limit + 1, new FileInfo(log + ".1").Length);
+        Assert.Equal(2, Directory.GetFiles(Path.GetDirectoryName(log)!).Length);
+    }
+
+    [Fact]
+    public void ALogAtItsLimit_GoesOn()
+    {
+        var log = MakeLog(Limit);
+
+        LauncherLogger.Info("one more", _dataRoot);
+
+        Assert.True(new FileInfo(log).Length > Limit);
+        Assert.False(File.Exists(log + ".1"));
+    }
+
+    [Fact]
+    public void ALogOverItsLimit_ThatCannotBeMoved_GoesOn()
+    {
+        var log = MakeLog(Limit + 1);
+        Directory.CreateDirectory(log + ".1"); // a folder in the way
+        Assert.ThrowsAny<Exception>(() => File.Move(log, log + ".1", overwrite: true)); // it is
+
+        Assert.Null(Record.Exception(() => LauncherLogger.Info("one more", _dataRoot)));
+
+        Assert.True(new FileInfo(log).Length > Limit + 1);
+    }
+
     /// <summary>
     /// The way the launcher calls it. Elsewhere there is no such folder, and the line would go beside
     /// the program that runs, so nothing is written here.

@@ -44,8 +44,7 @@ public class DependencyCheckHostedService : BackgroundService
                     _logger.LogInformation("{Count} dependency update(s) available", updates);
 
                 // Read interval from settings (default: 24 hours)
-                var intervalStr = await config.GetSettingAsync("dep-check-interval");
-                var intervalSeconds = int.TryParse(intervalStr, out var parsed) ? parsed : 86400;
+                var intervalSeconds = StoredInterval.Read(await config.GetSettingAsync("dep-check-interval"), 86400, zeroIsOff: false);
 
                 await Task.Delay(TimeSpan.FromSeconds(intervalSeconds), _timeProvider, stoppingToken);
             }

@@ -23,6 +23,8 @@ public class DatabaseUpdateRunTests : BunitContext, IDisposable
     private readonly List<string> _commands = [];
     private readonly Mock<IJellyfinService> _jellyfin = new();
 
+    private string Logs => OperationLogger.GetDefaultLogDirectory(new TestPathResolver(_temp));
+
     public DatabaseUpdateRunTests()
     {
         Directory.CreateDirectory(Path.Combine(_temp, "data"));
@@ -34,6 +36,7 @@ public class DatabaseUpdateRunTests : BunitContext, IDisposable
             .Callback((string key, string? _) => _settings.Remove(key)).Returns(Task.CompletedTask);
         Services.AddSingleton(_config.Object);
         Services.AddSingleton<IDataPathResolver>(new TestPathResolver(_temp));
+        Services.AddSingleton<IJellyfinDirectoryResolver>(new JellyfinDirectoryResolver(_config.Object, new TestPathResolver(_temp)));
     }
 
     /// <summary>The real service. Each of the containers has its own name as its id.</summary>
@@ -234,7 +237,7 @@ public class DatabaseUpdateRunTests : BunitContext, IDisposable
     public void AfterARunThatBrokeOff_ThePageSaysThatJellyfinMayBeOff(bool finished)
     {
         UseFakeService();
-        using (var log = OperationLogger.Create("db-date-update", null, new TestPathResolver(_temp)))
+        using (var log = OperationLogger.Create("db-date-update", null, Logs, Logs))
         {
             log.Step("Running SQL update");
             if (finished) log.Done("All steps completed successfully");
@@ -243,6 +246,21 @@ public class DatabaseUpdateRunTests : BunitContext, IDisposable
         var cut = Render<DatabaseUpdate>();
 
         Assert.Equal(!finished, cut.Markup.Contains("did not finish"));
+    }
+
+    [Fact]
+    public void TheRunLogsIntoTheChosenFolder_AndThePageShowsIt()
+    {
+        UseFakeService();
+        var chosen = _settings["jellyfin-log-directory"] = Path.Combine(_temp, "chosen");
+        var cut = Render<DatabaseUpdate>();
+
+        Start(cut);
+        WaitForTheEnd(cut);
+
+        Assert.Single(Directory.GetFiles(chosen));
+        cut.WaitForStateOrHung(() => cut.Markup.Contains("status-badge status-ok"));
+        Assert.Contains("status-badge status-ok", Render<DatabaseUpdate>().Markup); // and after a reload
     }
 
     public new void Dispose()

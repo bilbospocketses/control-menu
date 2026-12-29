@@ -95,9 +95,9 @@
                             <td>@(result.Version ?? "—")</td>
                             <td>
                                 <div style="display:flex; gap:0.4rem; align-items:center;">
-                                    <input class="form-control" style="min-width:240px; font-size:0.85rem;"
+                                    <input class="form-control" aria-label="@($"Install path of {result.Name}")" style="min-width:240px; font-size:0.85rem;"
                                            value="@depPath"
-                                           @onchange="e => OnPathChanged(result.Name, e)" />
+                                           @onchange="e => OnPathChanged(result.Name, result.ModuleId, e)" />
                                     <button class="btn btn-secondary btn-sm" title="Reset to default"
                                             @onclick="() => ResetPath(result.Name, result.ModuleId)">
                                         <i class="bi bi-arrow-counterclockwise"></i>
@@ -178,16 +178,24 @@
         UpdateState();
     }
 
-    private async Task OnPathChanged(string name, ChangeEventArgs e)
+    private async Task OnPathChanged(string name, string moduleId, ChangeEventArgs e)
     {
         var newPath = e.Value?.ToString()?.Trim() ?? "";
+        if (newPath.Length == 0)
+        {
+            await ResetPath(name, moduleId);
+            return;
+        }
         _installPaths[name] = newPath;
-        if (!string.IsNullOrEmpty(newPath))
-            await DepManager.SetInstallPathAsync(name, newPath);
+        await DepManager.SetInstallPathAsync(name, newPath);
     }
 
     private async Task ResetPath(string name, string moduleId)
     {
+        // Drawn once as empty, else an emptied field that showed the default would stay empty on the screen. Blazor
+        // draws when the handler first waits: the empty text has to stand there then, with no other wait before this one.
+        _installPaths[name] = "";
+        await Task.Yield();
         // Clear custom override so it falls back to module default
         await DepManager.SetInstallPathAsync(name, "");
         var defaultPath = DepManager.GetInstallPath(name, moduleId) ?? "";
@@ -231,6 +239,11 @@
                 _message = $"{dep.Name} v{result.NewVersion} installed to {_installPaths.GetValueOrDefault(dep.Name, "")}";
                 _messageIsError = false;
                 await RunScanAsync();
+            }
+            else if (result.Outcome == UpdateOutcome.NeedsUnverifiedConfirmation)
+            {
+                _message = $"{dep.Name} was not installed: it could not be verified. You can confirm it in Settings > Dependencies after the setup.";
+                _messageIsError = true;
             }
             else
             {

@@ -86,6 +86,8 @@ public class TracingPageTests : BunitContext, IDisposable
 
         Assert.Empty(cut.FindAll("select.form-control"));
         Assert.Single(cut.FindAll("input.threshold-slider"));
+        Assert.Contains("Ignore specks up to: 2 px", PageText.Of(cut));
+        Assert.DoesNotContain("Turd", PageText.Of(cut));
         // potrace block has the two boolean knobs (Optimize curves + Invert).
         Assert.Equal(2, cut.FindAll("input[type=checkbox]").Count);
     }

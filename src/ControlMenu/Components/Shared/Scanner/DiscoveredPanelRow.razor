@@ -19,10 +19,10 @@
         }
     </td>
     <td>
-        <input class="form-control form-control-sm" style="width: 100%;" size="1" @bind="_name" placeholder="Device name" />
+        <input class="form-control form-control-sm" style="width: 100%;" size="1" aria-label="@($"Name, {Source.Ip}")" @bind="_name" placeholder="Device name" />
     </td>
     <td>
-        <select class="form-control form-control-sm" style="width: 100%;" @bind="_type">
+        <select class="form-control form-control-sm" style="width: 100%;" aria-label="@($"Type, {Source.Ip}")" @bind="_type">
             @foreach (var t in Enum.GetValues<DeviceType>())
             {
                 <option value="@t">@t</option>
@@ -30,17 +30,17 @@
         </select>
     </td>
     <td>
-        <input class="form-control form-control-sm" style="width: 100%;" size="1" @bind="_mac" placeholder="aa-bb-cc-dd-ee-ff" />
+        <input class="form-control form-control-sm" style="width: 100%;" size="1" aria-label="@($"MAC address, {Source.Ip}")" @bind="_mac" placeholder="aa-bb-cc-dd-ee-ff" />
     </td>
     <td>@Source.Ip</td>
     <td>
-        <input type="number" class="form-control form-control-sm" style="width: 100%;" size="1" min="1" max="65535" @bind="_port" />
+        <input type="number" class="form-control form-control-sm" style="width: 100%;" size="1" min="1" max="65535" aria-label="@($"ADB port, {Source.Ip}")" @bind="_port" />
     </td>
     <td>
-        <input class="form-control form-control-sm" style="width: 100%;" size="1" @bind="_serial" placeholder="serial" />
+        <input class="form-control form-control-sm" style="width: 100%;" size="1" aria-label="@($"Serial number, {Source.Ip}")" @bind="_serial" placeholder="serial" />
     </td>
     <td>
-        <input type="password" class="form-control form-control-sm" style="width: 100%;" size="1" value="@_pin" @oninput="OnPinInput" placeholder="PIN" />
+        <input type="password" class="form-control form-control-sm" style="width: 100%;" size="1" aria-label="@($"PIN, {Source.Ip}")" value="@_pin" @oninput="OnPinInput" placeholder="PIN" />
     </td>
     <td></td>
     <td class="actions">
@@ -78,6 +78,12 @@
             _ = RunProbesAsync();
         }
         return Task.CompletedTask;
+    }
+
+    // A scan looks up the MACs after it has shown what it found. What the user typed stays.
+    protected override void OnParametersSet()
+    {
+        if (string.IsNullOrWhiteSpace(_mac)) _mac = Source.Mac ?? "";
     }
 
     // MAC-based initial name lookup. Priority:

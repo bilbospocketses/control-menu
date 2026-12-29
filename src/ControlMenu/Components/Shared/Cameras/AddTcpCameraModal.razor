@@ -4,7 +4,7 @@
 @inject IRtspProbeClient RtspClient
 @inject ICameraService CameraService
 
-<div class="dialog-overlay" @onclick="@CloseAsync">
+<Modal Label="Add RTSP camera manually" OnDismiss="CloseAsync" CloseOnOutsideClick="true" Busy="_busy">
     <div class="dialog add-tcp-dialog" @onclick:stopPropagation="true">
         <div class="dialog-header">
             <h3>Add RTSP camera manually</h3>
@@ -32,6 +32,7 @@
                 <label class="form-field">
                     <span>Username</span>
                     <input type="text" class="form-control" @bind="_username" />
+                    <small class="form-hint">Leave empty for a camera without a login</small>
                 </label>
                 <label class="form-field">
                     <span>Password</span>
@@ -57,7 +58,7 @@
             <button class="btn btn-primary" @onclick="@SubmitAsync" disabled="@_busy">@(_busy ? "Validating..." : "Add")</button>
         </div>
     </div>
-</div>
+</Modal>
 
 @code {
     [Parameter] public string Ip { get; set; } = "";
@@ -75,7 +76,8 @@
     private string? _error;
     private bool _busy;
 
-    protected override void OnParametersSet()
+    // Once: the page around it is drawn again while a scan goes on, and what was typed has to stay.
+    protected override void OnInitialized()
     {
         _ip = Ip;
         _port = Port;
@@ -88,14 +90,16 @@
         if (_port < 1 || _port > 65535) { _error = "Port must be between 1 and 65535"; return; }
         if (string.IsNullOrWhiteSpace(_name)) { _error = "Display name required"; return; }
         if (string.IsNullOrWhiteSpace(_streamPath)) { _error = "Stream path required"; return; }
+        // A camera asks for a name first, so a password alone never works.
+        if (string.IsNullOrEmpty(_username) && !string.IsNullOrEmpty(_password)) { _error = "Enter the user name too, or leave both empty"; return; }
 
         _busy = true;
         StateHasChanged();
         try
         {
-            var encUser = Uri.EscapeDataString(_username);
-            var encPass = Uri.EscapeDataString(_password);
-            var rtspUrl = $"rtsp://{encUser}:{encPass}@{_ip}:{_port}{_streamPath}";
+            var streamPath = _streamPath.StartsWith('/') ? _streamPath : "/" + _streamPath;
+            var login = string.IsNullOrEmpty(_username) ? "" : $"{Uri.EscapeDataString(_username)}:{Uri.EscapeDataString(_password)}@";
+            var rtspUrl = $"rtsp://{login}{_ip}:{_port}{streamPath}";
 
             var result = await RtspClient.DescribeAsync(rtspUrl, TimeSpan.FromSeconds(5), default);
             if (!result.Success)
@@ -110,7 +114,7 @@
                 IpAddress = _ip,
                 Port = _port,
                 Manufacturer = string.IsNullOrWhiteSpace(_manufacturer) ? null : _manufacturer,
-                RtspStreamUrl = $"rtsp://{_ip}:{_port}{_streamPath}",
+                RtspStreamUrl = $"rtsp://{_ip}:{_port}{streamPath}",
                 IsOnvif = false,
                 Enabled = true,
             };

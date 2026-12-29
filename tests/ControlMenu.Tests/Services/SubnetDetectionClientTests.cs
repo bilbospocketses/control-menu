@@ -1,5 +1,6 @@
 using ControlMenu.Services;
 using ControlMenu.Services.Network;
+using ControlMenu.Tests.TestHelpers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -41,7 +42,7 @@ public class SubnetDetectionClientTests
     {
         await ConfigureExternalAsync("http://localhost:8000");
         var handler = new MockHttpHandler("{\"cidr\":\"192.168.1.0/24\",\"hostCount\":254,\"source\":\"gateway\"}");
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
         var detected = await client.DetectAsync();
         Assert.NotNull(detected);
         Assert.Equal("192.168.1.0/24", detected!.Cidr);
@@ -54,7 +55,16 @@ public class SubnetDetectionClientTests
     {
         await ConfigureExternalAsync("http://localhost:8000");
         var handler = new MockHttpHandler("", System.Net.HttpStatusCode.ServiceUnavailable);
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
+        Assert.Null(await client.DetectAsync());
+    }
+
+    [Fact]
+    public async Task Detect_ReturnsNull_WhenTheServerCannotTell()
+    {
+        // What a ws-scrcpy-web in a container answers: it only sees the network of the container.
+        await ConfigureExternalAsync("http://localhost:8000");
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(new MockHttpHandler("{\"container\":true}")).Object, _wsScrcpy));
         Assert.Null(await client.DetectAsync());
     }
 
@@ -63,7 +73,7 @@ public class SubnetDetectionClientTests
     {
         await ConfigureExternalAsync("http://localhost:8000");
         var handler = new ThrowingHttpHandler();
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
         Assert.Null(await client.DetectAsync());
     }
 
@@ -73,7 +83,7 @@ public class SubnetDetectionClientTests
         // ws-scrcpy-web's SubnetDetector returns null when no subnet can be detected.
         await ConfigureExternalAsync("http://localhost:8000");
         var handler = new MockHttpHandler("null");
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
         Assert.Null(await client.DetectAsync());
     }
 
@@ -85,7 +95,7 @@ public class SubnetDetectionClientTests
         await ConfigureExternalAsync("http://localhost:8000/");
         string? capturedUrl = null;
         var handler = new CapturingHttpHandler(req => { capturedUrl = req.RequestUri?.ToString(); });
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
         await client.DetectAsync();
         Assert.Equal("http://localhost:8000/api/devices/scan/subnet", capturedUrl);
     }
@@ -101,10 +111,59 @@ public class SubnetDetectionClientTests
 
         string? capturedUrl = null;
         var handler = new CapturingHttpHandler(req => { capturedUrl = req.RequestUri?.ToString(); });
-        var client = new SubnetDetectionClient(FactoryFor(handler).Object, _wsScrcpy);
+        var client = new SubnetDetectionClient(new WsScrcpyAccess(FactoryFor(handler).Object, _wsScrcpy));
         await client.DetectAsync();
 
         Assert.Equal("http://localhost:9100/api/devices/scan/subnet", capturedUrl);
+    }
+
+    private const string Network = "{\"cidr\":\"192.168.1.0/24\",\"hostCount\":254,\"source\":\"gateway\"}";
+
+    private SubnetDetectionClient ClientFor(FakeWsScrcpyWeb server)
+    {
+        _mockConfig.Setup(c => c.GetSettingAsync("wsscrcpy-url", It.IsAny<string?>())).ReturnsAsync(server.Url);
+        return new SubnetDetectionClient(WsScrcpyAccessTests.Provider(_mockConfig.Object).GetRequiredService<WsScrcpyAccess>());
+    }
+
+    [Fact]
+    public async Task Detect_GetsInWithTheToken()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.Json = Network;
+        var client = ClientFor(server);
+
+        Assert.Equal("192.168.1.0/24", (await client.DetectAsync())?.Cidr);
+        Assert.Null(client.Refusal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Detect_Refused_ReturnsNull_AndSaysWhy(bool signIn)
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.Json = Network;
+        server.RequiresSignIn = signIn;
+        server.RefusesAll = !signIn;
+        var client = ClientFor(server);
+
+        Assert.Null(await client.DetectAsync());
+        Assert.Equal(WsScrcpyAccessTests.RefusalOf(server.Url), client.Refusal);
+    }
+
+    [Fact]
+    public async Task Detect_AfterARefusal_TheNextGoodCallClearsIt()
+    {
+        await using var server = FakeWsScrcpyWeb.Start();
+        server.Json = Network;
+        server.RefusesAll = true;
+        var client = ClientFor(server);
+        await client.DetectAsync();
+        Assert.NotNull(client.Refusal);
+        server.RefusesAll = false;
+
+        Assert.NotNull(await client.DetectAsync());
+        Assert.Null(client.Refusal);
     }
 }
 

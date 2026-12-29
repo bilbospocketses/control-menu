@@ -1,5 +1,5 @@
 .edit-camera-dialog {
-    min-width: 28rem;
+    min-width: min(28rem, 90vw);
     max-width: 90vw;
     max-height: 90vh;
     overflow-y: auto;
@@ -29,8 +29,8 @@
 }
 
 .error-banner {
-    background: var(--error-bg, #fee);
-    color: var(--error, #c00);
+    background: var(--danger-bg);
+    color: var(--danger-text);
     padding: 0.5rem 0.75rem;
     border-radius: 4px;
     font-size: 0.9em;

@@ -21,10 +21,10 @@
             <Hint>Walk through the initial setup again.</Hint>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="timezone">
             <Label>Timezone</Label>
             <ChildContent>
-                <select class="form-control" value="@_timezone" @onchange="SaveTimezone">
+                <select id="timezone" class="form-control" value="@_timezone" @onchange="SaveTimezone">
                     <option value="UTC">UTC (±00:00)</option>
                     <option value="-12:00">UTC−12:00</option>
                     <option value="-11:00">UTC−11:00</option>
@@ -84,31 +84,31 @@
 
 <SettingsSection Title="Email (SMTP)">
     <SettingsGrid>
-        <SettingsGridCell>
+        <SettingsGridCell For="smtp-server">
             <Label>SMTP Server</Label>
             <ChildContent>
-                <input class="form-control" value="@_smtpServer" placeholder="mail.smtp2go.com" @onchange="SaveSmtpServer" />
+                <input id="smtp-server" class="form-control" value="@_smtpServer" placeholder="mail.smtp2go.com" @onchange="SaveSmtpServer" />
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="smtp-port">
             <Label>SMTP Port</Label>
             <ChildContent>
-                <input type="number" class="form-control" value="@_smtpPort" @onchange="SaveSmtpPort" />
+                <input id="smtp-port" type="number" class="form-control" value="@_smtpPort" @onchange="SaveSmtpPort" />
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="smtp-username">
             <Label>Username</Label>
             <ChildContent>
-                <input class="form-control" value="@_smtpUsername" @onchange="SaveSmtpUsername" />
+                <input id="smtp-username" class="form-control" value="@_smtpUsername" @onchange="SaveSmtpUsername" />
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="smtp-password">
             <Label>Password</Label>
             <ChildContent>
-                <input type="password" class="form-control" value="@_smtpPassword" @onchange="SaveSmtpPassword" />
+                <input id="smtp-password" type="password" class="form-control" value="@_smtpPassword" @onchange="SaveSmtpPassword" />
                 @if (_smtpPasswordUnreadable)
                 {
                     <div class="text-danger">@UnreadableSecret.Notice("password")</div>
@@ -116,18 +116,18 @@
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="from-email">
             <Label>From Email</Label>
             <ChildContent>
-                <input type="email" class="form-control" value="@_fromEmail" placeholder="noreply@yourdomain.com" @onchange="SaveFromEmail" />
+                <input id="from-email" type="email" class="form-control" value="@_fromEmail" placeholder="noreply@yourdomain.com" @onchange="SaveFromEmail" />
             </ChildContent>
             <Hint>Sender address for outgoing emails. Must be authorized by your SMTP provider.</Hint>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="notification-email">
             <Label>Notification Email</Label>
             <ChildContent>
-                <input type="email" class="form-control" value="@_notificationEmail" placeholder="you@example.com" @onchange="SaveNotificationEmail" />
+                <input id="notification-email" type="email" class="form-control" value="@_notificationEmail" placeholder="you@example.com" @onchange="SaveNotificationEmail" />
             </ChildContent>
             <Hint>Default recipient for all notification emails.</Hint>
         </SettingsGridCell>
@@ -152,10 +152,10 @@
     </div>
 
     <SettingsGrid>
-        <SettingsGridCell FullRow="true">
+        <SettingsGridCell For="wsscrcpy-url" FullRow="true">
             <Label>ws-scrcpy-web URL</Label>
             <ChildContent>
-                <input class="form-control"
+                <input id="wsscrcpy-url" class="form-control"
                        @bind="_wsscrcpyUrl" @bind:event="onchange"
                        @onblur="SaveWsScrcpyUrl"
                        placeholder="http://localhost:8000" />
@@ -163,17 +163,16 @@
             <Hint>
                 e.g. <code>http://localhost:8000</code> or <code>http://192.168.1.20:8000</code>.
                 Applies immediately — every page resolves it per request, so no restart.
-                A named host such as <code>http://ws-scrcpy:8000</code> additionally has to be
-                listed in <code>allowedHosts</code> in ws-scrcpy-web's own <code>config.json</code>:
-                its host guard is a DNS-rebinding defence that accepts only <code>localhost</code>
-                and IP addresses by default, and answers <code>403</code> to everything else.
+                If the address uses a name instead of <code>localhost</code> or an IP address, add
+                that name to <code>allowedHosts</code> in ws-scrcpy-web's <code>config.json</code>.
+                Until you do, ws-scrcpy-web refuses the connection (error 403).
             </Hint>
         </SettingsGridCell>
 
-        <SettingsGridCell FullRow="true">
+        <SettingsGridCell For="docker-path" FullRow="true">
             <Label>Docker executable path</Label>
             <ChildContent>
-                <input class="form-control"
+                <input id="docker-path" class="form-control"
                        @bind="_dockerPath" @bind:event="onchange"
                        @onblur="SaveDockerPath"
                        placeholder="C:\Program Files\Docker\Docker\resources\bin" />
@@ -304,7 +303,17 @@
 
     private async Task SaveSmtpPort(ChangeEventArgs e)
     {
-        _smtpPort = e.Value?.ToString() ?? "587";
+        var (saved, typed) = (_smtpPort, e.Value?.ToString() ?? "587");
+        _smtpPort = typed;
+        if (typed.Length > 0 && !MailPort.Exists(typed))
+        {
+            // Drawn once with what was typed, else the page sees no change and the field would keep it. Blazor draws
+            // when the handler first waits: what was typed has to stand there then, with no other wait before this one.
+            await Task.Yield();
+            _smtpPort = saved;
+            ShowMessage(MailPort.Refused, true);
+            return;
+        }
         await Config.SetSettingAsync("smtp-port", _smtpPort);
         ShowMessage("Saved.", false);
     }

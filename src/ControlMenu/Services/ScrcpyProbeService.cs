@@ -1,17 +1,20 @@
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
+using ControlMenu.Services.Network;
 
 namespace ControlMenu.Services;
 
 public sealed class ScrcpyProbeService : IScrcpyProbeService
 {
     private readonly WsScrcpyService _wsScrcpy;
+    private readonly WsScrcpyAccess _access;
     private readonly ILogger<ScrcpyProbeService> _logger;
 
-    public ScrcpyProbeService(WsScrcpyService wsScrcpy, ILogger<ScrcpyProbeService> logger)
+    public ScrcpyProbeService(WsScrcpyService wsScrcpy, WsScrcpyAccess access, ILogger<ScrcpyProbeService> logger)
     {
         _wsScrcpy = wsScrcpy;
+        _access = access;
         _logger = logger;
     }
 
@@ -24,19 +27,13 @@ public sealed class ScrcpyProbeService : IScrcpyProbeService
 
         try
         {
-            using var ws = new ClientWebSocket();
-            // Per call, not the value cached at startup: probing a ws-scrcpy-web the user has
-            // since moved would otherwise dial the old host and report every device as dead.
-            var baseUri = new Uri(await _wsScrcpy.GetBaseUrlAsync(cts.Token));
-            var wsScheme = baseUri.Scheme == "https" ? "wss" : "ws";
-            var probeUri = new Uri($"{wsScheme}://{baseUri.Host}:{baseUri.Port}/?action=probe&udid={Uri.EscapeDataString(udid)}");
-
-            await ws.ConnectAsync(probeUri, cts.Token);
+            using var ws = await _access.ConnectAsync($"/?action=probe&udid={Uri.EscapeDataString(udid)}", cts.Token);
 
             var json = await ReadFullTextMessageAsync(ws, cts.Token);
             return json is null ? null : JsonSerializer.Deserialize<ScrcpyProbeResult>(json);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or JsonException or UriFormatException)
+        catch (Exception ex) when (ex is OperationCanceledException or WebSocketException or JsonException or UriFormatException
+            or HttpRequestException or WsScrcpyRefusedException)
         {
             _logger.LogWarning(ex, "Probe failed for {Udid}", udid);
             return null;

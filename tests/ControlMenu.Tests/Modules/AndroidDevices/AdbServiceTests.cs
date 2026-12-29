@@ -312,4 +312,138 @@ public class AdbServiceTests
             e => e.ExecuteAsync("/cm/local/adb.exe", Argv("devices"), null, It.IsAny<CancellationToken>()),
             Times.Once);
     }
+
+    // "Done" only when adb did it.
+
+    private const string Ip = "192.168.1.5";
+    private readonly List<string> _sent = [];
+
+    /// <summary>What adb gives back for each command, which is written without the part that names the device.</summary>
+    private AdbService ServiceThatAnswers(Func<string, CommandResult> answer)
+    {
+        _mockExecutor.Setup(e => e.ExecuteAsync("adb", It.IsAny<IReadOnlyList<string>>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, IReadOnlyList<string> args, string? _, CancellationToken _) =>
+            {
+                Assert.Equal(["-s", $"{Ip}:5555", "shell"], args.Take(3));
+                var command = string.Join(' ', args.Skip(3));
+                _sent.Add(command);
+                return answer(command);
+            });
+        return CreateService();
+    }
+
+    private static readonly CommandResult Fine = new(0, "", "", false);
+    private static readonly CommandResult NoAnswer = new(-1, "", "Process timed out", true);
+    private static CommandResult Refused(string error = "error: device '192.168.1.5:5555' not found") => new(1, "", error, false);
+
+    private static Task Run(AdbService adb, string method) => method switch
+    {
+        "reboot" => adb.RebootAsync(Ip, 5555),
+        "power" => adb.TogglePowerAsync(Ip, 5555),
+        "screensaver" => adb.SetScreensaverAsync(Ip, 5555, "SkyFolio"),
+        "timeout" => adb.SetScreenTimeoutAsync(Ip, 5555, 300000),
+        "launcher" => adb.SetLauncherEnabledAsync(Ip, 5555, true),
+        "shizuku" => adb.StartShizukuAsync(Ip, 5555),
+        "projectivy" => adb.RestoreProjectivyBackupAsync(Ip, 5555, "backup.json"),
+        _ => adb.UnlockWithPinAsync(Ip, 5555, "4711"),
+    };
+
+    [Theory]
+    [InlineData("reboot", false)]
+    [InlineData("power", false)]
+    [InlineData("power", true)]
+    [InlineData("screensaver", false)]
+    [InlineData("screensaver", true)]
+    [InlineData("timeout", false)]
+    [InlineData("timeout", true)]
+    [InlineData("launcher", false)]
+    [InlineData("launcher", true)]
+    [InlineData("shizuku", false)]
+    [InlineData("shizuku", true)]
+    [InlineData("projectivy", false)]
+    [InlineData("projectivy", true)]
+    [InlineData("unlock", false)]
+    [InlineData("unlock", true)]
+    public async Task ARefusedCommand_Throws(string method, bool timedOut)
+    {
+        var adb = ServiceThatAnswers(_ => timedOut ? NoAnswer : Refused());
+
+        var error = await Assert.ThrowsAsync<AdbCommandException>(() => Run(adb, method));
+
+        Assert.Contains(timedOut ? "Process timed out" : "not found", error.Message);
+        Assert.Single(_sent);
+    }
+
+    [Theory]
+    [InlineData(1, "")]
+    [InlineData(255, "error: closed")]
+    public async Task ARebootThatCutsTheConnection_IsFine(int code, string error) =>
+        Assert.Null(await Record.ExceptionAsync(() => Run(ServiceThatAnswers(_ => new(code, "", error, false)), "reboot")));
+
+    [Theory]
+    [InlineData("error: device '192.168.1.5:5555' not found")]
+    [InlineData("error: device offline")]
+    [InlineData("error: device unauthorized.")]
+    [InlineData("error: no devices/emulators found")]
+    public async Task ARebootThatNeverReachedTheDevice_Throws(string error) =>
+        await Assert.ThrowsAsync<AdbCommandException>(() => Run(ServiceThatAnswers(_ => Refused(error)), "reboot"));
+
+    [Fact]
+    public async Task ARebootWithoutAnAnswer_IsNeitherSentNorFailed() =>
+        await Assert.ThrowsAsync<AdbNoAnswerException>(() => Run(ServiceThatAnswers(_ => NoAnswer), "reboot"));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMissingSetupwraith_DoesNotCount(bool enabled)
+    {
+        var adb = ServiceThatAnswers(command => command.EndsWith("setupwraith") ? Refused("Unknown package") : Fine);
+
+        await adb.SetLauncherEnabledAsync(Ip, 5555, enabled);
+
+        Assert.Equal(2, _sent.Count);
+        Assert.EndsWith("com.google.android.apps.tv.launcherx", _sent[0]);
+    }
+
+    [Fact]
+    public async Task IfTheLauncherItselfIsRefused_TheSecondOneIsNotSent()
+    {
+        var adb = ServiceThatAnswers(command => command.EndsWith("launcherx") ? Refused() : Fine);
+
+        await Assert.ThrowsAsync<AdbCommandException>(() => adb.SetLauncherEnabledAsync(Ip, 5555, false));
+
+        Assert.EndsWith("com.google.android.apps.tv.launcherx", Assert.Single(_sent));
+    }
+
+    [Fact]
+    public async Task UnlockStopsAtTheFirstRefusal()
+    {
+        await Assert.ThrowsAsync<AdbCommandException>(() => Run(ServiceThatAnswers(_ => Refused()), "unlock"));
+
+        Assert.Equal(["input keyevent 26"], _sent);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnActivityThatDoesNotExist_Throws(bool inTheErrorOutput)
+    {
+        const string text = "Starting: Intent { act=android.intent.action.VIEW }\nError: Activity class {com.spocky.projengmenu/x} does not exist.";
+        var adb = ServiceThatAnswers(_ => inTheErrorOutput ? new(0, "", text, false) : new(0, text, "", false));
+
+        var error = await Assert.ThrowsAsync<AdbCommandException>(() => Run(adb, "projectivy"));
+
+        Assert.Contains("does not exist", error.Message);
+    }
+
+    [Fact]
+    public async Task TheMessage_NeverHoldsThePin()
+    {
+        var adb = ServiceThatAnswers(command => command.Contains("text") ? Refused($"Error: {command}") : Fine);
+
+        var error = await Assert.ThrowsAsync<AdbCommandException>(() => Run(adb, "unlock"));
+
+        Assert.Equal("input text 4711", _sent[^1]);
+        Assert.DoesNotContain("4711", error.ToString());
+    }
 }

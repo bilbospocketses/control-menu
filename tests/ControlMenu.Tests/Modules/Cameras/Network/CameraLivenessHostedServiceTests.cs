@@ -113,4 +113,24 @@ public class CameraLivenessHostedServiceTests
         await svc.RunOneTickForTestsAsync(default);
         _cameraService.Verify(s => s.GetEnabledAsync(), Times.Exactly(2));
     }
+
+    /// <summary>No page can save one below 0. Zero is "off", as the page says.</summary>
+    [Theory]
+    [InlineData("-5")]
+    [InlineData("often")]
+    public async Task AnIntervalThatIsNone_CountsAsTheDefault(string interval)
+    {
+        _config.Setup(c => c.GetSettingAsync("cameras-liveness-interval-seconds", "cameras")).ReturnsAsync(interval);
+        _cameraService.Setup(s => s.GetEnabledAsync()).ReturnsAsync(new List<Camera>());
+        var svc = CreateService();
+
+        await svc.RunOneTickForTestsAsync(default);
+        _cameraService.Verify(s => s.GetEnabledAsync(), Times.Once);
+        _time.Advance(TimeSpan.FromSeconds(299));
+        await svc.RunOneTickForTestsAsync(default);
+        _cameraService.Verify(s => s.GetEnabledAsync(), Times.Once);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await svc.RunOneTickForTestsAsync(default);
+        _cameraService.Verify(s => s.GetEnabledAsync(), Times.Exactly(2));
+    }
 }

@@ -2,6 +2,7 @@
 @using ControlMenu.Data.Entities
 @using ControlMenu.Data.Enums
 @using ControlMenu.Services
+@using ControlMenu.Services.Network
 @using ControlMenu.Modules.AndroidDevices.Services
 @using Microsoft.Extensions.DependencyInjection
 @implements IDisposable
@@ -114,6 +115,7 @@ else
     [Inject] private IDeviceChangeNotifier DeviceChangeNotifier { get; set; } = default!;
     [Inject] private IScrcpyProbeService ProbeService { get; set; } = default!;
     [Inject] private IServiceScopeFactory ScopeFactory { get; set; } = default!;
+    [Inject] private ILogger<DeviceDashboard> Logger { get; set; } = default!;
     private DeviceTypePresenceWatcher? _presenceWatcher;
     private Device? _device;
     private ScrcpySettings? _scrcpySettings;
@@ -161,14 +163,14 @@ else
                 _hasPin = !string.IsNullOrEmpty(await Config.GetSecretAsync($"device-pin-{_device.Id}"));
             }
 
-            if (_device?.LastKnownIp is not null)
+            if (_device is not null && await DeviceAddress.EnsureAsync(_device, NetworkDiscovery, DeviceService) is { } address)
             {
-                _connected = await AdbService.ConnectAsync(_device.LastKnownIp, _device.AdbPort);
+                _connected = await AdbService.ConnectAsync(address, _device.AdbPort);
 
                 // Query actual screen dimensions for mirror sizing
                 if (_connected)
                 {
-                    var size = await AdbService.GetScreenSizeAsync(_device.LastKnownIp, _device.AdbPort);
+                    var size = await AdbService.GetScreenSizeAsync(address, _device.AdbPort);
                     if (size is not null)
                     {
                         _screenW = size.Value.Width;
@@ -253,6 +255,7 @@ else
         if (_device is null || string.IsNullOrEmpty(Ip)) return Task.CompletedTask;
         var key = $"device-pin-{_device.Id}";
         return DashboardGuard.RunAsync(
+            Logger,
             b => _busy = b,
             async () =>
             {
@@ -274,21 +277,11 @@ else
         if (_device is null) return Task.CompletedTask;
         var device = _device;
         return DashboardGuard.RunAsync(
+            Logger,
             b => _busy = b,
             async () =>
             {
-                // Resolve IP from ARP table if not known
-                if (device.LastKnownIp is null && !string.IsNullOrEmpty(device.MacAddress))
-                {
-                    var ip = await NetworkDiscovery.ResolveIpFromMacAsync(device.MacAddress);
-                    if (ip is not null)
-                    {
-                        device.LastKnownIp = ip;
-                        await DeviceService.UpdateLastSeenAsync(device.Id, ip);
-                    }
-                }
-
-                if (device.LastKnownIp is null)
+                if (await DeviceAddress.EnsureAsync(device, NetworkDiscovery, DeviceService) is not { } address)
                 {
                     Notice.Show("No IP address known for this device. Run a network scan in Settings.", "status-warning", "bi-exclamation-triangle");
                     return;
@@ -297,7 +290,7 @@ else
                 _connected = await AdbService.ConnectAsync(Ip, Port);
                 if (_connected)
                 {
-                    await DeviceService.UpdateLastSeenAsync(device.Id, device.LastKnownIp);
+                    await DeviceService.UpdateLastSeenAsync(device.Id, address);
                 }
                 Notice.Show(_connected ? "Connected successfully." : "Connection failed.", _connected ? "status-success" : "status-warning", _connected ? "bi-check-circle" : "bi-x-circle");
             },

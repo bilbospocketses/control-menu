@@ -9,11 +9,11 @@
     </div>
 
     <SettingsGrid>
-        <SettingsGridCell FullRow="true">
+        <SettingsGridCell For="compose-path" FullRow="true">
             <Label>Compose File Path</Label>
             <ChildContent>
                 <div style="display:flex;gap:8px;align-items:center;">
-                    <input type="text" class="form-control" @bind="_composePath" placeholder="e.g., D:\DockerData\jellyfin\docker-compose.yml" style="flex:1;" />
+                    <input id="compose-path" type="text" class="form-control" @bind="_composePath" placeholder="e.g., D:\DockerData\jellyfin\docker-compose.yml" style="flex:1;" />
                     <button class="btn btn-primary" @onclick="SaveAndParse" disabled="@_parsing">
                         <i class="bi bi-arrow-repeat"></i> @(_parsing ? "Parsing..." : "Save & Parse")
                     </button>
@@ -48,17 +48,17 @@
 
 <SettingsSection Title="Jellyfin API">
     <SettingsGrid>
-        <SettingsGridCell>
+        <SettingsGridCell For="jellyfin-url">
             <Label>Base URL</Label>
             <ChildContent>
-                <input class="form-control" value="@_baseUrl" @onchange="SaveBaseUrl" placeholder="http://127.0.0.1:8096" />
+                <input id="jellyfin-url" class="form-control" value="@_baseUrl" @onchange="SaveBaseUrl" placeholder="http://127.0.0.1:8096" />
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="jellyfin-api-key">
             <Label>API Key</Label>
             <ChildContent>
-                <input type="password" class="form-control" value="@_apiKey" @onchange="SaveApiKey" />
+                <input id="jellyfin-api-key" type="password" class="form-control" value="@_apiKey" @onchange="SaveApiKey" />
                 @if (_apiKeyUnreadable)
                 {
                     <div class="text-danger">@UnreadableSecret.Notice("API key")</div>
@@ -66,10 +66,10 @@
             </ChildContent>
         </SettingsGridCell>
 
-        <SettingsGridCell>
+        <SettingsGridCell For="jellyfin-user-id">
             <Label>User ID</Label>
             <ChildContent>
-                <input class="form-control" value="@_userId" @onchange="SaveUserId" />
+                <input id="jellyfin-user-id" class="form-control" value="@_userId" @onchange="SaveUserId" />
             </ChildContent>
             <Hint>Jellyfin user ID for API calls (used by Cast &amp; Crew updates).</Hint>
         </SettingsGridCell>
@@ -90,7 +90,7 @@
             <tr>
                 <td><strong>Backups</strong></td>
                 <td>
-                    <input class="form-control" @bind="_backupDirectory" @bind:event="onchange" @onblur="SaveBackupDirectory" />
+                    <input class="form-control" aria-label="Backups" @bind="_backupDirectory" @bind:event="onchange" @onblur="SaveBackupDirectory" />
                     <span style="font-size:11px;color:var(--text-secondary);margin-top:4px;display:block;">@_backupCount files, @FormatSize(_backupSize)</span>
                     @if (_backupProblem is not null)
                     {
@@ -105,7 +105,7 @@
             <tr>
                 <td><strong>Logs</strong></td>
                 <td>
-                    <input class="form-control" @bind="_logDirectory" @bind:event="onchange" @onblur="SaveLogDirectory" />
+                    <input class="form-control" aria-label="Logs" @bind="_logDirectory" @bind:event="onchange" @onblur="SaveLogDirectory" />
                     <span style="font-size:11px;color:var(--text-secondary);margin-top:4px;display:block;">@_logCount files</span>
                     @if (_logProblem is not null)
                     {
@@ -120,7 +120,7 @@
             <tr>
                 <td><strong>Retention</strong></td>
                 <td>
-                    <input type="number" class="form-control" @bind="_retentionDays" @bind:event="onchange" @onblur="SaveRetention" min="@DatabaseBackups.MinRetentionDays" max="@DatabaseBackups.MaxRetentionDays" style="width:120px;display:inline-block;" />
+                    <input type="number" class="form-control" aria-label="Retention in days" @bind="_retentionDays" @bind:event="onchange" @onblur="SaveRetention" min="@DatabaseBackups.MinRetentionDays" max="@DatabaseBackups.MaxRetentionDays" style="width:120px;display:inline-block;" />
                     <span style="margin-left:8px;color:var(--text-secondary);">days</span>
                 </td>
             </tr>
@@ -130,10 +130,10 @@
 
 <SettingsSection Title="Cast &amp; Crew Notifications">
     <SettingsGrid>
-        <SettingsGridCell>
+        <SettingsGridCell For="cast-crew-email">
             <Label>Notification Email</Label>
             <ChildContent>
-                <input type="email" class="form-control" value="@_castCrewEmail" @onchange="SaveCastCrewEmail"
+                <input id="cast-crew-email" type="email" class="form-control" value="@_castCrewEmail" @onchange="SaveCastCrewEmail"
                        placeholder="Uses default from General if blank" />
             </ChildContent>
             <Hint>Receives completion alerts for Cast &amp; Crew updates. Leave blank to use the default notification email from General settings.</Hint>
@@ -387,7 +387,7 @@
         var texts = new List<string>();
         if (result.FailedCount > 0)
             texts.Add($"{result.FailedCount} files could be neither moved nor copied and are only in {Path.GetFullPath(oldPath)}: "
-                + $"{string.Join(", ", result.FailedFiles)}. Control Menu no longer looks there. Move them yourself.");
+                + $"{string.Join(", ", result.Failures.Select(f => $"{f.Name} ({f.Cause})"))}. Control Menu no longer looks there. Move them yourself.");
         if (result.CopiedCount > 0)
             texts.Add($"{result.CopiedCount} files were copied, because they could not be moved. The old copies are still in {Path.GetFullPath(oldPath)}.");
         return texts.Count == 0 ? null

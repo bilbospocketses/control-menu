@@ -1,3 +1,4 @@
+using System.Net;
 using ControlMenu.Modules.Jellyfin.Services;
 using ControlMenu.Services;
 using Moq;
@@ -728,6 +729,17 @@ public class JellyfinServiceTests
             .ReturnsAsync(new CommandResult(0, stdout, "", false));
 
     [Fact]
+    public void TheWaitForJellyfin_IsTheSameInBoth()
+    {
+        // The page calls the interface, so the interface's number is the one that counts.
+        static object? Default(Type type) => type.GetMethod(nameof(IJellyfinService.WaitForContainerReadyAsync))!
+            .GetParameters().Single(p => p.Name == "timeoutSeconds").DefaultValue;
+
+        Assert.Equal(120, Default(typeof(IJellyfinService)));
+        Assert.Equal(120, Default(typeof(JellyfinService)));
+    }
+
+    [Fact]
     public async Task WaitForContainerReadyAsync_ReturnsTrue_WhenTheContainerReportsHealthy()
     {
         SetupStartedAt("abc123", "2026-08-26T19:03:34.701211748Z");
@@ -788,10 +800,10 @@ public class JellyfinServiceTests
             "readiness must not depend on `docker logs --since` -- it returns nothing on long-lived containers");
     }
 
-    private (JellyfinService Service, List<HttpRequestMessage> Requests) CreateServiceCapturingHttp()
+    private (JellyfinService Service, List<HttpRequestMessage> Requests) CreateServiceCapturingHttp(HttpStatusCode answer = HttpStatusCode.NoContent)
     {
         var requests = new List<HttpRequestMessage>();
-        var handler = new PersonRefreshCapturingHandler(requests.Add);
+        var handler = new ScriptedHandler(requests.Add, _ => new HttpResponseMessage(answer));
         _mockHttpFactory.Setup(f => f.CreateClient(It.IsAny<string>()))
             .Returns(() => new HttpClient(handler, disposeHandler: false));
         return (CreateService(), requests);
@@ -811,6 +823,21 @@ public class JellyfinServiceTests
         Assert.Contains("/Items/abc-123/Refresh", uri);
         Assert.Contains("imageRefreshMode=FullRefresh", uri);
         Assert.Contains("replaceAllImages=false", uri);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task ARefusedImageRequest_Throws(HttpStatusCode answer)
+    {
+        var (service, _) = CreateServiceCapturingHttp(answer);
+
+        var error = await Assert.ThrowsAsync<HttpRequestException>(() => service.TriggerPersonImageDownloadAsync(
+            "abc-123", new JellyfinApiConfig("http://jf:8096", "key", "user-1")));
+
+        Assert.Equal(answer, error.StatusCode);
     }
 
     [Fact]
@@ -841,14 +868,5 @@ public class JellyfinServiceTests
         var req = Assert.Single(requests);
         Assert.Equal(HttpMethod.Post, req.Method);
         Assert.Contains("/Items/abc-123/Refresh", req.RequestUri!.ToString());
-    }
-}
-
-internal sealed class PersonRefreshCapturingHandler(Action<HttpRequestMessage> capture) : HttpMessageHandler
-{
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        capture(request);
-        return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NoContent));
     }
 }

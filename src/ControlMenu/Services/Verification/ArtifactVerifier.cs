@@ -4,9 +4,12 @@ using ControlMenu.Modules;
 
 namespace ControlMenu.Services.Verification;
 
-public sealed class ArtifactVerifier(IAuthenticodeInspector authenticode, HttpClient http)
+public sealed class ArtifactVerifier(IAuthenticodeInspector authenticode, HttpClient http, ILogger<ArtifactVerifier>? logger = null)
     : IArtifactVerifier
 {
+    /// <summary>Not every system can compute SHA-3. Tests hand in one that cannot.</summary>
+    internal bool HasSha3 { get; init; } = SHA3_256.IsSupported;
+
     // Stored for T2 (http) and T3 (authenticode) added in Tasks 4-5.
     private readonly IAuthenticodeInspector _authenticode = authenticode;
     private readonly HttpClient _http = http;
@@ -25,13 +28,16 @@ public sealed class ArtifactVerifier(IAuthenticodeInspector authenticode, HttpCl
         }
 
         // T2 - upstream checksum
+        string? problem = null;
         if (dep.Checksum is { } src && dep.AllowedHosts.Length > 0)
         {
             try
             {
-                if (src.Algorithm == ChecksumAlgorithm.Sha3_256 && !SHA3_256.IsSupported)
+                if (src.Algorithm == ChecksumAlgorithm.Sha3_256 && !HasSha3)
                 {
-                    // OS lacks SHA3; cannot verify this tier -> fall through.
+                    // Cannot verify this tier -> fall through.
+                    problem = "This system cannot check the kind of checksum the maker publishes.";
+                    logger?.LogWarning("The checksum of {Tool} {Version} was not checked: this system has no SHA-3", dep.Name, version);
                 }
                 else
                 {
@@ -60,19 +66,26 @@ public sealed class ArtifactVerifier(IAuthenticodeInspector authenticode, HttpCl
             {
                 // Checksum source unreachable, URL malformed, or payload unparseable
                 // -> fall through (do not hard-fail on a transient or config fault)
+                problem = $"Control Menu could not read the maker's list of checksums: {ex.Message.TrimEnd('.')}.";
+                logger?.LogWarning(ex, "The list of checksums of {Tool} {Version} could not be read", dep.Name, version);
             }
         }
 
         return new VerificationResult(false, VerificationTier.Unverified, null,
-            "no cryptographic tier available");
+            "no cryptographic tier available", problem);
     }
 
     // T3 - Authenticode signer pin. Not in VerifyAsync: an archive has no signature.
     public VerificationResult VerifySignatures(IReadOnlyList<string> programs, ModuleDependency dep)
     {
         var found = programs.Select(p => (Name: Path.GetFileName(p), Info: _authenticode.Inspect(p))).ToList();
+        var unread = found.Where(p => p.Info.ReadProblem is not null).ToList();
+        foreach (var (name, info) in unread)
+            logger?.LogWarning("The signature of {File} of {Tool} could not be read: {Problem}", name, dep.Name, info.ReadProblem);
+
         if (found.All(p => !p.Info.IsSigned))
-            return new VerificationResult(false, VerificationTier.Unverified, null, "no program is signed");
+            return new VerificationResult(false, VerificationTier.Unverified, null, "no program is signed",
+                SignatureProblem: unread.FirstOrDefault().Info?.ReadProblem);
 
         var wrong = found
             .Where(p => !(p.Info is { IsSigned: true, IsTrusted: true }

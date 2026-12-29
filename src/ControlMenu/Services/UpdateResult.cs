@@ -14,4 +14,6 @@ public record UpdateResult(
     string? ConfirmVersion = null,
     string? ConfirmHost = null,
     string? ConfirmMissingSigner = null, // who signs this tool, although this download is not signed
-    bool ConfirmChecksumPublished = false); // the maker publishes checksums, but none was found for this download
+    bool ConfirmChecksumPublished = false, // the maker publishes checksums, but none was found for this download
+    string? ConfirmChecksumProblem = null, // or this is why it could not be compared
+    string? ConfirmSignatureProblem = null); // why the signature could not be read, if that is why none was found

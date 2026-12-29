@@ -157,7 +157,7 @@ public sealed class JellyfinFolderSettingsTests : BunitContext, IDisposable
 
         Assert.Equal(_outside, _settings[key]);
         var lasting = Assert.Single(Lasting(cut, row, ".alert-danger"));
-        Assert.Contains($"1 files could be neither moved nor copied and are only in {_inside}: {file}.", lasting);
+        Assert.Contains($"1 files could be neither moved nor copied and are only in {_inside}: {file} (made up).", lasting);
         Assert.Contains("Control Menu no longer looks there. Move them yourself.", lasting);
     }
 

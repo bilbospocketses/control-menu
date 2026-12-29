@@ -2,6 +2,8 @@ using System.Net;
 using System.Security.Cryptography;
 using ControlMenu.Modules;
 using ControlMenu.Services.Verification;
+using ControlMenu.Tests.TestHelpers;
+using Microsoft.Extensions.Logging;
 
 namespace ControlMenu.Tests.Services.Verification;
 
@@ -153,6 +155,48 @@ public class ArtifactVerifierChecksumTests
             var r = await verifier.VerifyAsync(file, DepWithChecksum(src), "1.0.0", default);
 
             Assert.Equal(VerificationTier.Unverified, r.Tier);
+        }
+        finally { File.Delete(file); }
+    }
+
+    private const string NotRead = "Control Menu could not read the maker's list of checksums: ";
+
+    /// <summary>"No checksum found" is only true if the list was read. The verdict is the same each time.</summary>
+    [Theory]
+    [InlineData("0000  another-file.zip\n", ChecksumFormat.Sha256SumsFile, null)]
+    [InlineData(null, ChecksumFormat.Sha256SumsFile, NotRead + "simulated network failure.")]
+    [InlineData("not json at all", ChecksumFormat.InTotoJsonl, null)] // it arrived, and holds nothing for this file
+    public async Task WithoutAChecksum_TheReasonIsTheTrueOne_AndIsLogged(string? list, ChecksumFormat format, string? problem)
+    {
+        var file = WriteTemp("payload"u8.ToArray());
+        try
+        {
+            var log = new ListLogger<ArtifactVerifier>();
+            var src = new ChecksumSource("https://example.com/list", format, ChecksumAlgorithm.Sha256);
+
+            var r = await new ArtifactVerifier(new NullAuthenticodeInspector2(), FakeHttp(list!), log).VerifyAsync(file, DepWithChecksum(src), "1.0.0", default);
+
+            Assert.Equal((false, VerificationTier.Unverified), (r.Verified, r.Tier));
+            if (problem is null) Assert.Null(r.ChecksumProblem);
+            else Assert.StartsWith(problem, r.ChecksumProblem);
+            Assert.Equal(problem is null ? 0 : 1, log.Entries.Count(e => e.Level == LogLevel.Warning && e.Error is not null));
+        }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public async Task ASystemThatCannotCheckTheKind_SaysSo_AndAsksForNoList()
+    {
+        var file = WriteTemp("payload"u8.ToArray());
+        try
+        {
+            var src = new ChecksumSource("https://example.com/list", ChecksumFormat.Sha256SumsFile, ChecksumAlgorithm.Sha3_256);
+            var verifier = new ArtifactVerifier(new NullAuthenticodeInspector2(), FakeHttp(null!)) { HasSha3 = false };
+
+            var r = await verifier.VerifyAsync(file, DepWithChecksum(src), "1.0.0", default);
+
+            Assert.Equal((false, VerificationTier.Unverified), (r.Verified, r.Tier));
+            Assert.Equal("This system cannot check the kind of checksum the maker publishes.", r.ChecksumProblem);
         }
         finally { File.Delete(file); }
     }

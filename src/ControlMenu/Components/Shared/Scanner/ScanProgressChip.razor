@@ -33,7 +33,7 @@
             ScanPhase.Scanning => ("scanning", "scanning"),
             ScanPhase.Draining => ("draining", "draining"),
             ScanPhase.Complete => ("complete", $"complete — {FoundSoFar} found"),
-            ScanPhase.Cancelled => ("cancelled", $"cancelled — {FoundSoFar} found"),
+            ScanPhase.Cancelled => ("cancelled", $"canceled — {FoundSoFar} found"), // spelling: allow (the names in the code)
             _ => ("", ""),
         };
         _progress = Total > 0 ? $"{Checked} / {Total}" : "";

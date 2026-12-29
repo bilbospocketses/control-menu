@@ -19,8 +19,9 @@ public class FileLoggingConfiguratorTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_tempDir, recursive: true); }
-        catch { /* file may still be held by a flushed sink */ }
+        // The sink holds its file open, and Windows deletes no open file.
+        FileLoggingConfigurator.CloseAndFlush();
+        Directory.Delete(_tempDir, recursive: true);
     }
 
     [Fact]

@@ -38,6 +38,26 @@
     display: block;
 }
 
+/* The picture and, beside it, the spot as two numbers. In a narrow window they go below it. */
+.wand-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.wand-row > .wand-stage {
+    flex: 1 1 320px;
+    align-self: flex-start;
+}
+
+.wand-spot {
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 12px;
+    flex: 0 1 84px;
+}
+
 /* The stage holds the clickable image (or its preview). The checkerboard shows through wherever
    the preview/result is transparent, so removed regions read clearly. */
 .wand-stage {

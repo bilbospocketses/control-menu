@@ -1,8 +1,9 @@
 @inject ModuleDiscoveryService ModuleDiscovery
 @inject IJSRuntime JS
 @inject ControlMenu.Services.IDeviceTypeCache DeviceTypeCache
-@inject ControlMenu.Services.ICameraChangeNotifier CameraNotifier
+@inject ControlMenu.Modules.Cameras.Services.CameraNav CameraNav
 @inject IServiceProvider ServiceProvider
+@inject ILogger<Sidebar> Logger
 @implements IDisposable
 
 <nav class="sidebar @(Collapsed ? "collapsed" : "")">
@@ -44,9 +45,11 @@
             @foreach (var module in ModuleDiscovery.Modules)
             {
                 <div class="sidebar-group">
-                    <div class="sidebar-group-header"
-                         data-flyout-anchor="@module.Id"
-                         @onclick="@(() => Collapsed ? OpenFlyout(module) : ToggleGroup(module.Id))">
+                    <button type="button" class="sidebar-group-header"
+                            data-flyout-anchor="@module.Id"
+                            aria-expanded="@((Collapsed ? _flyoutModuleId == module.Id : IsGroupExpanded(module.Id)) ? "true" : "false")"
+                            aria-label="@(Collapsed ? module.DisplayName : null)"
+                            @onclick="@(() => Collapsed ? OpenFlyout(module) : ToggleGroup(module.Id))">
                         @if (ModuleImageMap.TryGetValue(module.Id, out var imgPath))
                         {
                             <img src="@imgPath" alt="" class="sidebar-module-icon" />
@@ -60,7 +63,7 @@
                             <span>@module.DisplayName</span>
                             <i class="bi bi-chevron-@(IsGroupExpanded(module.Id) ? "up" : "down") sidebar-chevron"></i>
                         }
-                    </div>
+                    </button>
 
                     @if (IsGroupExpanded(module.Id) && !Collapsed)
                     {
@@ -94,7 +97,7 @@
     </div>
 
     <div class="sidebar-footer">
-        <NavLink class="sidebar-link" href="/settings" Match="NavLinkMatch.Prefix">
+        <NavLink class="sidebar-link" href="/settings" Match="NavLinkMatch.Prefix" aria-label="@(Collapsed ? "Settings" : null)">
             <span class="nav-emoji">⚙️</span>
             @if (!Collapsed)
             {
@@ -108,7 +111,7 @@
         var flyoutModule = ModuleDiscovery.Modules.FirstOrDefault(m => m.Id == _flyoutModuleId);
         if (flyoutModule is not null)
         {
-            <div class="sidebar-flyout-backdrop" @onclick="CloseFlyout"></div>
+            <div class="sidebar-flyout-backdrop" @onclick="LeaveFlyout"></div>
             <div class="sidebar-flyout"
                  style="top: @(_flyoutTopPx.ToString(System.Globalization.CultureInfo.InvariantCulture))px;"
                  tabindex="-1"
@@ -173,7 +176,7 @@
     protected override async Task OnInitializedAsync()
     {
         DeviceTypeCache.CacheUpdated += OnCacheUpdated;
-        CameraNotifier.CamerasChanged += OnCamerasChanged;
+        CameraNav.Refreshed += OnCamerasChanged;
         await DeviceTypeCache.RefreshAsync();
     }
 
@@ -266,9 +269,7 @@
         if (!Collapsed) return;
         if (!VisibleEntries(module).Any()) return;
 
-        _flyoutTopPx = await JS.InvokeAsync<double>("controlMenu.getModuleIconRectTop", module.Id);
-        _flyoutModuleId = module.Id;
-        _shouldFocusFlyout = true;
+        var top = await JS.InvokeAsync<double>("controlMenu.getModuleIconRectTop", module.Id);
 
         if (_resizeSubscriptionToken is null)
         {
@@ -276,7 +277,13 @@
             _resizeSubscriptionToken = await JS.InvokeAsync<int>(
                 "controlMenu.subscribeFlyoutResize", _selfRef);
         }
+        if (!Collapsed) return; // opened meanwhile
 
+        // Only now, right before it is drawn: OnAfterRenderAsync of an earlier drawing, which can come during the
+        // waits above, would try to focus a flyout that is not there yet.
+        _flyoutTopPx = top;
+        _flyoutModuleId = module.Id;
+        _shouldFocusFlyout = true;
         StateHasChanged();
     }
 
@@ -300,8 +307,23 @@
     {
         if (e.Key == "Escape")
         {
-            await CloseFlyout();
+            await LeaveFlyout();
         }
+    }
+
+    /// <summary>Closes it without a choice: the focus goes back to the head it came from. After a choice the new
+    /// page has it.</summary>
+    private async Task LeaveFlyout()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("controlMenu.focusFlyoutAnchor", _flyoutModuleId);
+        }
+        catch (JSException ex) // left here it would end the whole page: after an update the browser can still have the old script
+        {
+            Logger.LogWarning(ex, "The browser did not give the focus back to the menu's {Module}", _flyoutModuleId);
+        }
+        await CloseFlyout();
     }
 
     [JSInvokable]
@@ -309,7 +331,7 @@
     {
         if (_flyoutModuleId is not null)
         {
-            await CloseFlyout();
+            await LeaveFlyout();
             await InvokeAsync(StateHasChanged);
         }
     }
@@ -345,7 +367,7 @@
     public void Dispose()
     {
         DeviceTypeCache.CacheUpdated -= OnCacheUpdated;
-        CameraNotifier.CamerasChanged -= OnCamerasChanged;
+        CameraNav.Refreshed -= OnCamerasChanged;
 
         if (_resizeSubscriptionToken is not null)
         {

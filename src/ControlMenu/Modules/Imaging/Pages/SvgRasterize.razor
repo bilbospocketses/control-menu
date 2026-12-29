@@ -13,7 +13,7 @@
 
 <div class="converter-panel">
     <div class="form-group">
-        <label class="form-label">Source SVG</label>
+        <label for="source-path" class="form-label">Source SVG</label>
         @if (_hasFileSystemAccess)
         {
             <div style="display:flex; gap:0.5rem; align-items:center;">
@@ -28,15 +28,15 @@
         }
         else
         {
-            <input type="text" class="form-control" style="max-width:500px;"
+            <input id="source-path" type="text" class="form-control" style="max-width:500px;"
                    placeholder="C:\path\to\image.svg"
                    @bind="_sourcePath" @bind:after="OnSourcePathChanged" />
             <div class="form-hint">File System Access API not available in this browser. Type the full path instead. The result is saved in the same folder; if its name is taken, it gets a number, such as <code>photo (1).jpg</code>.</div>
         }
     </div>
 
-    <div class="form-group">
-        <label class="form-label">Output Format</label>
+    <div class="form-group" role="group" aria-labelledby="output-format-label">
+        <label id="output-format-label" class="form-label">Output Format</label>
         <div class="mode-options">
             <label class="mode-radio">
                 <input type="radio" name="outFormat" value="png"
@@ -63,8 +63,8 @@
         </div>
     </div>
 
-    <div class="form-group">
-        <label class="form-label">Sizes</label>
+    <div class="form-group" role="group" aria-labelledby="sizes-label">
+        <label id="sizes-label" class="form-label">Sizes</label>
         <div class="size-options">
             @foreach (var size in _availableSizes)
             {
@@ -76,8 +76,8 @@
         </div>
     </div>
 
-    <div class="form-group">
-        <label class="form-label">Background</label>
+    <div class="form-group" role="group" aria-labelledby="background-label">
+        <label id="background-label" class="form-label">Background</label>
         <label class="size-checkbox">
             <input type="checkbox" checked="@_transparent" @onchange="e => _transparent = (bool)e.Value!" />
             Transparent
@@ -85,7 +85,7 @@
         @if (!_transparent)
         {
             <div style="margin-top:0.5rem; display:flex; align-items:center; gap:0.5rem;">
-                <input type="color" class="color-input" value="@_bgColor" @oninput="e => _bgColor = e.Value?.ToString() ?? _bgColor" />
+                <input type="color" aria-label="Background color" class="color-input" value="@_bgColor" @oninput="e => _bgColor = e.Value?.ToString() ?? _bgColor" />
                 <span class="info-line">@_bgColor</span>
             </div>
         }
@@ -252,7 +252,7 @@
                 }
                 else
                 {
-                    _error = "Save cancelled.";
+                    _error = "Save canceled.";
                 }
             }
             else if (!string.IsNullOrWhiteSpace(_sourcePath))
