@@ -37,18 +37,18 @@ Control Menu's own code is under the GNU General Public License, version 3, see 
 | Serilog.Sinks.File | 6.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-sinks-file> |
 | Serilog | 4.2.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog> |
 | SharpCompress | 0.50.12 | [MIT, text 1](#mit-text-1) | Copyright (c) 2014 Adam Hathcock | <https://github.com/adamhathcock/sharpcompress> |
-| ShimSkiaSharp | 5.2.5 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
+| ShimSkiaSharp | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
 | SkiaSharp.NativeAssets.Win32 | 4.159.0 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/mono/SkiaSharp> |
 | SkiaSharp | 4.159.0 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/mono/SkiaSharp> |
 | SQLitePCLRaw.bundle_e_sqlite3 | 2.1.14 | [Apache-2.0](#apache-20) | Copyright 2014-2024 SourceGear, LLC | <https://github.com/ericsink/SQLitePCL.raw> |
 | SQLitePCLRaw.core | 2.1.14 | [Apache-2.0](#apache-20) | Copyright 2014-2024 SourceGear, LLC | <https://github.com/ericsink/SQLitePCL.raw> |
 | SQLitePCLRaw.lib.e_sqlite3 | 2.1.14 | [Apache-2.0](#apache-20) | Copyright 2014-2024 SourceGear, LLC | <https://github.com/ericsink/SQLitePCL.raw> |
 | SQLitePCLRaw.provider.e_sqlite3 | 2.1.14 | [Apache-2.0](#apache-20) | Copyright 2014-2024 SourceGear, LLC | <https://github.com/ericsink/SQLitePCL.raw> |
-| Svg.Animation | 5.2.5 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
-| Svg.Custom | 5.2.5 | [MS-PL](#ms-pl) | Copyright (c) Wiesław Šoltés; the authors of [SVG.NET](https://github.com/svg-net/SVG), whose code it is built from | <https://github.com/wieslawsoltes/Svg.Skia> |
-| Svg.Model | 5.2.5 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
-| Svg.SceneGraph | 5.2.5 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
-| Svg.Skia | 5.2.5 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
+| Svg.Animation | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
+| Svg.Custom | 6.0.0 | [MS-PL](#ms-pl) | Copyright (c) Wiesław Šoltés; the authors of [SVG.NET](https://github.com/svg-net/SVG), whose code it is built from | <https://github.com/wieslawsoltes/Svg.Skia> |
+| Svg.Model | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
+| Svg.SceneGraph | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
+| Svg.Skia | 6.0.0 | [MIT, text 1](#mit-text-1) | Copyright (c) Wiesław Šoltés | <https://github.com/wieslawsoltes/Svg.Skia> |
 | Velopack | 1.2.161 | [MIT, text 1](#mit-text-1) | Copyright © 2021 Caelan Sayler; Copyright © 2024 Velopack Ltd. | <https://github.com/velopack/velopack> |
 
 SkiaSharp and HarfBuzzSharp contain the libraries Skia and HarfBuzz, and those contain more parts. Their maker's list is [below](#skiasharp-41590-and-harfbuzzsharp-1440). SQLitePCLRaw.lib.e_sqlite3 contains SQLite, which is in the public domain.

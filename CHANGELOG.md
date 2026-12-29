@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- SVGs with rare or faulty parts are drawn more like in a browser.
+
 ## [1.3.3] - 2026-12-29
 
 ### Added
