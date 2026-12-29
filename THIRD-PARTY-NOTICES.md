@@ -14,11 +14,10 @@ Control Menu's own code is under the GNU General Public License, version 3, see 
 
 | Package | Version | License | Copyright | Source |
 |---|---|---|---|---|
-| BouncyCastle.Cryptography | 2.7.0 | [MIT, text 1](#mit-text-1) | Copyright © Legion of the Bouncy Castle Inc. 2000-2026 | <https://github.com/bcgit/bc-csharp> |
 | ExCSS | 4.3.2 | [MIT, text 1](#mit-text-1) | Copyright (c) 2024 Tyler Brinks | <https://github.com/TylerBrinks/ExCSS> |
 | HarfBuzzSharp.NativeAssets.Win32 | 14.4.0 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/mono/SkiaSharp> |
 | HarfBuzzSharp | 14.4.0 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/mono/SkiaSharp> |
-| MailKit | 4.18.2 | [MIT, text 1](#mit-text-1) | Copyright (C) 2013-2026 .NET Foundation and Contributors | <https://github.com/jstedfast/MailKit> |
+| MailKit | 5.2.1 | [MIT, text 1](#mit-text-1) | Copyright (C) 2013-2026 .NET Foundation and Contributors | <https://github.com/jstedfast/MailKit> |
 | Microsoft.Data.Sqlite.Core | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | Microsoft.EntityFrameworkCore.Abstractions | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | Microsoft.EntityFrameworkCore.Relational | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
@@ -26,7 +25,7 @@ Control Menu's own code is under the GNU General Public License, version 3, see 
 | Microsoft.EntityFrameworkCore.Sqlite | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | Microsoft.EntityFrameworkCore | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
 | Microsoft.Extensions.DependencyModel | 10.0.16 | [MIT, text 1](#mit-text-1) | © Microsoft Corporation. All rights reserved. | <https://github.com/dotnet/dotnet> |
-| MimeKit | 4.18.2 | [MIT, text 1](#mit-text-1) | Copyright (C) 2012-2026 .NET Foundation and Contributors | <https://github.com/jstedfast/MimeKit> |
+| MimeKit.Core | 5.2.1 | [MIT, text 1](#mit-text-1) | Copyright (C) 2012-2026 .NET Foundation and Contributors | <https://github.com/jstedfast/MimeKit> |
 | Serilog.AspNetCore | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-aspnetcore> |
 | Serilog.Extensions.Hosting | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-hosting> |
 | Serilog.Extensions.Logging | 9.0.0 | [Apache-2.0](#apache-20) | Copyright © Serilog Contributors | <https://github.com/serilog/serilog-extensions-logging> |
