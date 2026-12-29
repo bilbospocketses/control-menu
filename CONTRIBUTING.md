@@ -81,7 +81,7 @@ Package **versions live in one place** — `Directory.Packages.props` at the rep
 
 ```xml
 <!-- Directory.Packages.props -->
-<PackageVersion Include="Serilog.AspNetCore" Version="9.0.0" />
+<PackageVersion Include="Serilog.AspNetCore" Version="10.0.0" />
 
 <!-- src/ControlMenu/ControlMenu.csproj -->
 <PackageReference Include="Serilog.AspNetCore" />
